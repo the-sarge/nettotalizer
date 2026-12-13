@@ -333,7 +333,8 @@ run_measured_command_lifecycle() {
   # Keep this handle through the write so reader loss cannot block a reopen.
   # Bash 3.2 lacks automatic descriptor allocation. Only interpolate the
   # number we generate here into shell syntax, never a path or argument.
-  while { : <&"$gate_fd" || : >&"$gate_fd"; } 2>/dev/null; do
+  # Use an ordinary builtin. A failed duplication on : can be fatal in POSIX mode.
+  while { true <&"$gate_fd" || true >&"$gate_fd"; } 2>/dev/null; do
     gate_fd=$((gate_fd + 1))
   done
   # A failed redirection on bare exec exits Bash in POSIX mode. Redirect
