@@ -30,8 +30,8 @@ _Avoid_: Sampling session
 
 **Measured zero**:
 A usable observation of zero bytes in a direction during the measurement window. An absent reading gives no such observation.
-_Avoid_: Missing value
+_Avoid_: True zero
 
 **Incomplete measurement**:
 A measurement with evidence for only part of the command's activity or only one direction of transfer.
-_Avoid_: Measured zero
+_Avoid_: Partial count
