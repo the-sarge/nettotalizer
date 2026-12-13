@@ -1,6 +1,6 @@
 # Measured command lifecycle implementation plan
 
-2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 1 of 3 · L1 complete · L2 ready · [Vocabulary](../../GLOSSARY.md)
+2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 1 of 3 · L1 complete · L2 complete · [Vocabulary](../../GLOSSARY.md)
 
 **Scope and history.** This plan governs delayed launch through shutdown. Retain the merged [interrupted wait correction (PR #12)](https://github.com/the-sarge/nettotalizer/pull/12) and [signal reset (PR #14)](https://github.com/the-sarge/nettotalizer/pull/14). The [development journal](../DEV-JOURNAL.md) records the abandoned job-control approach. No outstanding implementation branch or unresolved review is a prerequisite.
 
@@ -19,7 +19,7 @@ Keep callback-based adapters and the existing foreground group. The parent Bash 
 | Slice | Disposition and delivery | Blocked by | Temporary seam |
 |---|---|---|---|
 | L1 | Complete · safe release and forwarding | None | None |
-| L2 | Ready · protected shutdown and reaping | L1 | None |
+| L2 | Complete · protected shutdown and reaping | L1 | None |
 
 ## Implementation slices
 
@@ -77,7 +77,7 @@ The parent owns the command and its direct adapter job, using adapter stop funct
 
 **TDD and budget.** Write the interrupted parent wait regression first. One fixture per additional uncovered class. Observe the stop reason on normal and cancellation fixtures. A sourced wait double distinguishes interruption from reaping. A real delayed fake worker under smoke confirms liveness and output ordering. This does not certify kernel tracing. Keep `tests/smoke.sh:130–281,324–443,501–556` and L1 passing.
 
-**Blast radius and audit.** Adopt the owner-local finish transition and adapter-specific waits. Draining may take longer than abandoning a live job. No new timeout, privilege, dependency or stream handling. No temporary seam. Dispatch this slice, common decisions and gates, L1's committed wait-to-running contract, the bounded L1 lifecycle diff, `nettotalizer:162–268,344–355,462–525,570–574,728–757` and the cited tests. Only the two existing worker hierarchies enter this context. Stop if reliable completion needs a new worker, escalation policy or control of the terminal.
+**Blast radius and audit.** Adopt the owner-local finish transition and adapter-specific waits. Draining may take longer than abandoning a live job. No new timeout, privilege, dependency or stream handling. No temporary seam. Dispatch this slice, common decisions and gates, L1's committed wait-to-running contract, the bounded L1 lifecycle diff, `nettotalizer:162–268,344–355,462–525,570–574,728–757` and the cited tests. Only the two existing worker hierarchies enter this context. [PR #36](https://github.com/the-sarge/nettotalizer/pull/36) implements [#23](https://github.com/the-sarge/nettotalizer/issues/23). Stop if reliable completion needs a new worker, escalation policy or control of the terminal.
 
 ## Alternatives and slice audit
 
@@ -94,7 +94,7 @@ The parent owns the command and its direct adapter job, using adapter stop funct
 ## Acceptance criteria
 
 - [x] L1 returns the child's deliberate status in both the measured and degraded release fixtures, with a single launch and no post-release shim cancellation.
-- [ ] L2 preserves the command result, drains the selected adapter, and leaves no live fixture worker in the specified shutdown cases.
+- [x] L2 preserves the command result, drains the selected adapter, and leaves no live fixture worker in the specified shutdown cases.
 
 ## Validation gates
 
