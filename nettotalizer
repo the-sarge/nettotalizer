@@ -902,7 +902,8 @@ run_bsd() {
     exec "$@"
   fi
 
-  local iface iface_platform iface_rx_before iface_tx_before iface_rx_delta iface_tx_delta
+  # Keep state private even when the caller exported a variable of this name.
+  local +x iface iface_platform iface_rx_before iface_tx_before iface_rx_delta iface_tx_delta
   local exit_code
 
   if ! begin_interface bsd; then
@@ -914,7 +915,8 @@ run_bsd() {
     exec "$@"
   fi
 
-  "$@"
+  # The measured name may also be a helper defined by this script.
+  command -- "$@"
   exit_code=$?
 
   if ! finish_interface; then

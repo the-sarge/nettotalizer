@@ -690,23 +690,29 @@ if [ "$reading" = failed ] && [ "$rx" = 131072 ]; then exit 1; fi
 EOF
 chmod +x "$tmpdir/bin/netstat" || fail "chmod fake netstat failed"
 
+# A measured executable can share a name with a shell helper.
+cat >"$tmpdir/bin/read_interface" <<'EOF'
+#!/usr/bin/env sh
+if [ "$NETTOTALIZER_FAKE_UNAME" = Darwin ]; then
+  tries=0
+  until [ -e "$NETTOTALIZER_SAMPLE" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 200 ] || exit 1
+    sleep 0.01
+  done
+fi
+printf '%s' "$iface_platform"
+exit 19
+EOF
+chmod +x "$tmpdir/bin/read_interface" || fail "chmod measured command failed"
+
 for reading in missing zero reset malformed failed; do
   for os in Darwin FreeBSD; do
     NETTOTALIZER_FAKE_UNAME=$os NETTOTALIZER_FAKE_NETTOP_MODE=observed \
       NETTOTALIZER_SAMPLE="$tmpdir/$os-$reading" reading=$reading PATH="$tmpdir/bin:$PATH" \
-      ./nettotalizer sh -c '
-        if [ "$NETTOTALIZER_FAKE_UNAME" = Darwin ]; then
-          tries=0
-          until [ -e "$NETTOTALIZER_SAMPLE" ]; do
-            tries=$((tries + 1))
-            [ "$tries" -lt 200 ] || exit 1
-            sleep 0.01
-          done
-        fi
-        printf observed
-        exit 19' >"$tmpdir/result.out" 2>"$tmpdir/result.err"
+      iface_platform=client_mode ./nettotalizer read_interface >"$tmpdir/result.out" 2>"$tmpdir/result.err"
     assert_eq 19 "$?" "$os $reading status"
-    assert_eq observed "$(cat "$tmpdir/result.out")" "$os $reading stdout"
+    assert_eq client_mode "$(cat "$tmpdir/result.out")" "$os $reading stdout"
     err="$tmpdir/result.err"
     if [ "$reading" = zero ]; then
       grep -q '^received 128.0KB$' "$err" || fail "$os ignored zero baseline"
