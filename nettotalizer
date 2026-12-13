@@ -308,7 +308,7 @@ run_measured_command_lifecycle() {
   local adapter_stop=$5
   local adapter_failed_message=$6
   local adapter_timeout_message=$7
-  local ready_status exit_code gate_fd=8
+  local gate_fd=8 gate_entered=0
   local command_phase=registering pending_signal= pending_status=
   shift 7
 
@@ -336,13 +336,20 @@ run_measured_command_lifecycle() {
   while { : <&"$gate_fd" || : >&"$gate_fd"; } 2>/dev/null; do
     gate_fd=$((gate_fd + 1))
   done
-  if ! { eval "exec $gate_fd"'<>"$measured_command_gate"'; } 2>/dev/null; then
+  # A failed redirection on bare exec exits Bash in POSIX mode. Redirect
+  # the function on entry instead. Only failure to enter permits fallback,
+  # regardless of the eventual status of the gate exchange or command.
+  eval 'run_gated_lifecycle "$@" '"$gate_fd"'<>"$measured_command_gate"'
+  if [ "$gate_entered" -eq 0 ]; then
     echo "$prog: gate open failed; running unmeasured" >&2
     measured_command_cleanup
     run_command_unmeasured "$@"
-    return
   fi
+}
 
+run_gated_lifecycle() {
+  local ready_status exit_code
+  gate_entered=1
   trap 'interrupt_measured_command INT 130' INT
   trap 'interrupt_measured_command TERM 143' TERM
   # Even a parent exit cannot give the read/write shim EOF. Take ownership

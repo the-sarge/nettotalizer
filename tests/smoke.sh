@@ -620,7 +620,7 @@ ok "lifecycle init fallback cleans up temp files"
 
 # A same-named shell helper must not shadow the requested executable.
 ln -s /bin/sh "$tmpdir/bin/close_command_gate" || fail "create fallback command"
-NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_GATE_OPEN_FAIL=1 \
+POSIXLY_CORRECT=1 NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_GATE_OPEN_FAIL=1 \
   TMPDIR="$leak_tmpdir" PATH="$tmpdir/bin:$PATH" \
   ./nettotalizer close_command_gate -c 'echo launch; exit 34' \
   >"$tmpdir/open.out" 2>"$tmpdir/open.err"
