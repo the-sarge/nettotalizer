@@ -220,7 +220,7 @@ On **macOS**, the backend is polling-based:
   fallback often catches these cases, at the cost of including unrelated
   system traffic in the estimate.
 
-On macOS, only complete samples count toward the receive threshold for fallback. With no complete samples, the comparison uses zero. A selected fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. The closing read still includes sampler cleanup. If either reading is unavailable or a counter decreases, the process-scoped result stands.
+On macOS, only complete samples count toward the receive threshold for fallback. With no complete samples, the comparison uses zero. A selected fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. With a valid baseline, `nettotalizer` takes the closing reading on normal command completion before stopping the sampler. If either reading is unavailable or a counter decreases, the process-scoped result stands.
 
 On **Linux**, the `bpftrace` backend depends on kernel probes. It does not
 cover raw sockets, `AF_PACKET`, or other nonstandard network paths. It also

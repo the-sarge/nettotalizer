@@ -1,6 +1,6 @@
 # NetTotalizer architecture deepening program — 2026-12-12
 
-**NT26** · Accepted design · Implementation in progress · [Vocabulary](../../GLOSSARY.md)
+**NT26** · Accepted design · Implementation complete · [Vocabulary](../../GLOSSARY.md)
 
 Preserve the behavior of the measured command first, then the honesty of the network summary, accuracy, overhead and simplicity, in that order. This index locates the current contracts. Each numbered slice in a linked plan is one intended pull request and one fresh context. The [program tracker (#28)](https://github.com/the-sarge/nettotalizer/issues/28) owns live issue numbers and completion state.
 
@@ -12,7 +12,7 @@ Preserve the behavior of the measured command first, then the honesty of the net
 | W · Interface measurement | [Valid readings and window](2026-12-12-interface-window-plan.md) | [#20](https://github.com/the-sarge/nettotalizer/issues/20) | 2 | W1 and L2 → W2 | W1 ready |
 | R · Measurement validity | [Linux and macOS reporting](2026-12-12-measurement-validity-plan.md) | [#21](https://github.com/the-sarge/nettotalizer/issues/21) | 2 | W1 → R2 | R1 ready |
 
-L1, L2, W1, R1 and R2 are complete. W2 is ready. Use isolated worktrees for independent slices. L2 consumes L1's common lifecycle transition. W2 needs both W1's finished estimate and L2's protected normal shutdown entry. R2 needs W1's distinction between a usable estimate and missing counters. R1 and R2 are independent. Prefer release, shutdown, window and reporting in that order when working serially. The arrows alone describe blockers.
+L1, L2, W1, W2, R1 and R2 are complete. No slices remain. Use isolated worktrees for independent slices. L2 consumes L1's common lifecycle transition. W2 needs both W1's finished estimate and L2's protected normal shutdown entry. R2 needs W1's distinction between a usable estimate and missing counters. R1 and R2 are independent. Prefer release, shutdown, window and reporting in that order when working serially. The arrows alone describe blockers.
 
 After their prerequisites merge, L2 and R2 can overlap. W2 and R2 change nearby macOS orchestration. Coordinate those edits and integrate one at a time, preserving the other's tests. R1 can overlap either, subject to normal integration of edits to the shared executable and tests. Check the current tracker before assigning work.
 

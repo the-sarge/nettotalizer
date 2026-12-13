@@ -660,6 +660,14 @@ macos_measurement_await_ready() {
 }
 
 macos_measurement_stop() {
+  # Close before sampler cleanup can inflate the interface estimate.
+  if [ "$1" = normal ]; then
+    interface_available=0
+    if [ -n "${iface_rx_before:-}" ] && finish_interface; then
+      interface_available=1
+    fi
+  fi
+
   [ -n "${sampler_pid:-}" ] || return 0
   kill -TERM "$sampler_pid" 2>/dev/null || true
   drain_adapter_job "$sampler_pid"
@@ -780,6 +788,7 @@ run_macos() {
 
   local nt_out sampler_status sampler_released sampler_pid cmd_pid exit_code samples rx_tx rx tx
   local iface iface_platform iface_rx_before iface_tx_before iface_rx_delta iface_tx_delta
+  local interface_available
   local measured_command_gate measured_command_exit_code
   local measured_command_measurement_started measured_command_adapter_stop
 
@@ -838,7 +847,7 @@ run_macos() {
   #
   # When this triggers, print an explicit warning because the value is no longer
   # scoped only to the process tree and includes link-layer bytes.
-  if finish_interface && should_use_interface_fallback "${rx:-0}" "$iface_rx_delta"; then
+  if [ "$interface_available" -eq 1 ] && should_use_interface_fallback "${rx:-0}" "$iface_rx_delta"; then
     rx=$iface_rx_delta
     tx=$iface_tx_delta
     echo "$prog: process samples may undercount received bytes; using $iface interface delta estimate that can include unrelated traffic" >&2
