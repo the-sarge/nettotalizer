@@ -5,6 +5,36 @@ source ./nettotalizer
 prog=nettotalizer
 dir=$1
 mode=$2
+
+# Inspect this shell's descriptors, including any close-on-exec copies.
+# Duplicate each onto stdin before invoking Perl so fstat sees the open file.
+has_gate() {
+  local path identity
+  read -r identity <"$dir/gate-id" || exit 1
+  for path in /dev/fd/*; do
+    if { perl -e 'exit !(-p STDIN && join(":", (stat STDIN)[0,1]) eq $ARGV[0])' \
+        "$identity" <&"${path##*/}"; } 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [ "$mode" = helper ]; then
+  has_gate && touch "$dir/helper-leak"
+  exit 0
+fi
+if [ "$mode" = child ]; then
+  if [ "$3" = ready ]; then
+    read -r a <&8 && read -r b <&9 && [ "$a:$b" = eight:nine ] || touch "$dir/input-failed"
+    has_gate && touch "$dir/child-leak"
+  fi
+  trap "exit 42" TERM
+  echo launch >>"$dir/launch"
+  for ((i=0; i<500; i++)); do sleep 0.01; done
+  exit 99
+fi
+
 mkdir "$dir" || exit 1
 sampler_released=$dir/released
 
@@ -19,6 +49,7 @@ if [ "$mode" = registering ]; then
 fi
 
 if [ "$mode" = read ]; then
+  gate_fd=8
   run_command_background_gated touch "$dir/launch" 8</dev/null
   wait "$cmd_pid"
   [ "$?" = 1 ] && [ ! -e "$dir/launch" ]
@@ -43,8 +74,19 @@ kill() {
   if [ "$command_phase" = releasing ] && [ "$1" = -0 ] && [ "$2" = "$cmd_pid" ]; then
     case "$mode" in
       gone|lost)
-        builtin kill -TERM "$cmd_pid"
-        while builtin kill -0 "$cmd_pid" 2>/dev/null; do sleep 0.01; done
+        local i
+        for ((i=0; i<500; i++)); do
+          builtin kill -0 "$cmd_pid" 2>/dev/null || break
+          builtin kill -TERM "$cmd_pid" 2>/dev/null || true
+          sleep 0.01
+        done
+        if builtin kill -0 "$cmd_pid" 2>/dev/null; then
+          echo "could not establish shim loss for $mode" >&3
+          builtin kill -KILL "$cmd_pid" 2>/dev/null || true
+          wait "$cmd_pid" 2>/dev/null
+          measured_command_cleanup
+          exit 1
+        fi
         [ "$mode" = lost ]
         return
         ;;
@@ -66,18 +108,21 @@ printf() {
   fi
 }
 
-check_gate() {
-  if { : >&8; } 2>/dev/null; then touch "$dir/leak"; fi
-}
-
 start() {
-  check_gate &
-  wait "$!"
+  if [ "$mode" = ready ]; then
+    perl -e 'print join(":", (stat $ARGV[0])[0,1]), "\n"' "$measured_command_gate" >"$dir/gate-id"
+    has_gate || touch "$dir/control-failed"
+    sampler_status=$dir/status
+    macos_measurement_start
+    wait "$sampler_pid" || touch "$dir/control-failed"
+  fi
   [ "$mode" != failure ]
 }
 
 ready() {
-  check_gate
+  if [ "$mode" = ready ]; then
+    run_gate_helper bash "$0" "$dir" helper || touch "$dir/control-failed"
+  fi
   case "$mode" in
     died) return 2 ;;
     timeout) return 1 ;;
@@ -85,6 +130,11 @@ ready() {
 }
 
 rm() {
+  # Inspect the real sampler on its first operation, before it execs a helper.
+  if [ "$2" = "$dir/status" ]; then
+    has_gate && touch "$dir/sampler-leak"
+    exit 0
+  fi
   if [ -p "$measured_command_gate" ]; then
     case "$mode" in failure|died) interrupt_when_ready ;; esac
   fi
@@ -97,18 +147,11 @@ after_release() {
 }
 
 stop() {
-  check_gate
   echo stop >>"$dir/stops"
 }
 
-run_measured_command_lifecycle start ready check_gate after_release stop failed timeout \
-  bash -c '
-    if { : >&8; } 2>/dev/null; then touch "$1/leak"; fi
-    trap "exit 42" TERM
-    echo launch >>"$1/launch"
-    for ((i=0; i<500; i++)); do sleep 0.01; done
-    exit 99
-  ' child "$dir"
+run_measured_command_lifecycle start ready true after_release stop failed timeout \
+  bash "$0" "$dir" child "$mode" 3>&2 8<<<eight 9<<<nine
 
 [ ! -e "$measured_command_gate" ] && [ "$(cat "$dir/stops")" = stop ] || exit 1
 case "$mode" in
@@ -133,7 +176,9 @@ case "$mode" in
 esac
 [ "$measured_command_exit_code" = 42 ] &&
   [ "$(cat "$dir/launch")" = launch ] &&
-  [ ! -e "$dir/leak" ] || exit 1
+  [ ! -e "$dir/input-failed" ] && [ ! -e "$dir/control-failed" ] &&
+  [ ! -e "$dir/sampler-leak" ] &&
+  [ ! -e "$dir/helper-leak" ] && [ ! -e "$dir/child-leak" ] || exit 1
 case "$mode" in
   failure|died) [ ! -e "$sampler_released" ] && [ "$measured_command_measurement_started" = 0 ] ;;
   *) [ -e "$sampler_released" ] && [ "$measured_command_measurement_started" = 1 ] ;;

@@ -106,6 +106,16 @@ tmpfile() {
   mktemp "${TMPDIR:-/tmp}/${prog}.XXXXXX"
 }
 
+# Bash may save a second, inheritable handle if a parent redirects a group
+# or function. Close permanently in subshells and directly at external exec.
+close_command_gate() {
+  eval "exec $gate_fd>&-"
+}
+
+run_gate_helper() {
+  eval '"$@" '"$gate_fd"'>&-'
+}
+
 run_command_background_gated() {
   # Used by the measured paths that need a stable root PID before the real
   # command starts. A normal background launch lets fast commands start doing
@@ -114,8 +124,8 @@ run_command_background_gated() {
   # writes one byte to the FIFO, and then the shim `exec`s the real command in
   # the same PID.
   # Async bash jobs get /dev/null for stdin unless it is redirected explicitly.
-  # Save fd 0 before reading the gate, then restore it for the measured command.
-  # If the caller closed stdin, keep it closed and suppress duplicate-fd noise.
+  # Read directly from the inherited descriptor. This leaves stdin alone,
+  # including closed stdin, and needs no caller-visible scratch descriptor.
   #
   # A non-job-control shell forces SIGINT/SIGQUIT to SIG_IGN in async (&)
   # children, and that ignored disposition survives `exec` into the measured
@@ -133,23 +143,12 @@ run_command_background_gated() {
     set -- perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; exec { $ARGV[0] } @ARGV; warn "$ARGV[0]: $!\n"; exit($! == 2 ? 127 : 126)' -- "$@"
   fi
   bash -c '
-    stdin_open=0
-    if { exec 9<&0; } 2>/dev/null; then
-      stdin_open=1
-    fi
-
-    IFS= read -r -u 8 permission && [ -z "$permission" ] || exit 1
-    exec 8>&-
-
-    if [ "$stdin_open" -eq 1 ]; then
-      exec 0<&9 9<&-
-    else
-      exec 0<&-
-    fi
-
+    IFS= read -r -u "$1" permission && [ -z "$permission" ] || exit 1
+    eval "exec $1>&-"
+    shift
     exec "$@"
   ' \
-    "$prog-runner" "$@" <&0 &
+    "$prog-runner" "$gate_fd" "$@" <&0 &
 
   cmd_pid=$!
 }
@@ -242,7 +241,7 @@ abort_measured_command_before_release() {
 
   trap - INT
   trap - TERM
-  exec 8>&-
+  close_command_gate
 
   terminate_measured_command_adapter_jobs
   [ -n "${measured_command_adapter_stop:-}" ] &&
@@ -284,7 +283,7 @@ release_measured_command() {
     abort_measured_command_before_release "" "$pending_status"
     return 1
   fi
-  if ! printf '\n' >&8; then
+  if ! printf '\n' >&"$gate_fd"; then
     # The waiting shim also holds a writer, so closing ours cannot send EOF.
     echo "$prog: command gate write failed" >&2
     abort_measured_command_before_release TERM "$pending_status"
@@ -296,7 +295,7 @@ release_measured_command() {
     interrupt_measured_command "$pending_signal" "$pending_status"
     pending_signal=
   fi
-  exec 8>&-
+  close_command_gate
   measured_command_cleanup
   return 0
 }
@@ -309,7 +308,7 @@ run_measured_command_lifecycle() {
   local adapter_stop=$5
   local adapter_failed_message=$6
   local adapter_timeout_message=$7
-  local ready_status exit_code
+  local ready_status exit_code gate_fd=8
   local command_phase=registering pending_signal= pending_status=
   shift 7
 
@@ -332,7 +331,12 @@ run_measured_command_lifecycle() {
 
   # Linux and Darwin allow opening a FIFO read/write without a peer.
   # Keep this handle through the write so reader loss cannot block a reopen.
-  if ! { exec 8<>"$measured_command_gate"; } 2>/dev/null; then
+  # Bash 3.2 lacks automatic descriptor allocation. Only interpolate the
+  # number we generate here into shell syntax, never a path or argument.
+  while { : <&"$gate_fd" || : >&"$gate_fd"; } 2>/dev/null; do
+    gate_fd=$((gate_fd + 1))
+  done
+  if ! { eval "exec $gate_fd"'<>"$measured_command_gate"'; } 2>/dev/null; then
     echo "$prog: gate open failed; running unmeasured" >&2
     measured_command_cleanup
     run_command_unmeasured "$@"
@@ -349,27 +353,24 @@ run_measured_command_lifecycle() {
     interrupt_measured_command "$pending_signal" "$pending_status"
   fi
 
-  # Keep the gate out of adapter jobs and their synchronous helpers.
-  {
-    measured_command_adapter_stop=$adapter_stop
-    ready_status=2
-    if "$adapter_start"; then
-      "$adapter_await_ready"
-      ready_status=$?
-    fi
+  measured_command_adapter_stop=$adapter_stop
+  ready_status=2
+  if "$adapter_start"; then
+    "$adapter_await_ready"
+    ready_status=$?
+  fi
 
-    if [ "$ready_status" -eq 2 ]; then
-      echo "$prog: $adapter_failed_message; running unmeasured" >&2
-      "$adapter_stop"
-      measured_command_adapter_stop=
-    else
-      measured_command_measurement_started=1
-      if [ "$ready_status" -ne 0 ]; then
-        echo "$prog: $adapter_timeout_message" >&2
-      fi
-      "$adapter_before_release"
+  if [ "$ready_status" -eq 2 ]; then
+    echo "$prog: $adapter_failed_message; running unmeasured" >&2
+    "$adapter_stop"
+    measured_command_adapter_stop=
+  else
+    measured_command_measurement_started=1
+    if [ "$ready_status" -ne 0 ]; then
+      echo "$prog: $adapter_timeout_message" >&2
     fi
-  } 8>&-
+    "$adapter_before_release"
+  fi
 
   release_measured_command || return
   if [ "$measured_command_measurement_started" -eq 1 ]; then
@@ -492,9 +493,15 @@ begin_interface() {
   iface_platform=$1
   iface_rx_before=
   iface_tx_before=
-  iface=$(default_interface)
+  iface=$(
+    [ "$iface_platform" = macos ] && close_command_gate
+    default_interface
+  )
   [ -n "$iface" ] || return 1
-  before=$(read_interface) || return 1
+  before=$(
+    [ "$iface_platform" = macos ] && close_command_gate
+    read_interface
+  ) || return 1
   read -r iface_rx_before iface_tx_before <<<"$before"
   if [ "$iface_rx_before" = - ] || [ "$iface_tx_before" = - ]; then
     iface_rx_before=
@@ -523,6 +530,7 @@ macos_measurement_start() {
   # Use repeated one-shot CSV samples. In infinite logging mode (-L 0), nettop
   # can leave redirected output empty when it is killed after the command exits.
   (
+    close_command_gate
     local nettop_pid
 
     macos_sampler_cleanup() {
@@ -602,13 +610,13 @@ macos_measurement_await_ready() {
 
   for ((i = 0; i < max_polls; i++)); do
     if [ -s "$sampler_status" ]; then
-      status=$(cat "$sampler_status")
+      status=$(close_command_gate; cat "$sampler_status")
       [ "$status" = ready ] && return 0
       return 2
     fi
 
     kill -0 "$sampler_pid" 2>/dev/null || return 2
-    sleep 0.05
+    run_gate_helper sleep 0.05
   done
 
   return 1
@@ -816,7 +824,7 @@ run_macos() {
 linux_measurement_start() {
   # -p ties bpftrace to the command lifetime on versions that support auto-exit.
   # We still send SIGINT after wait so END reliably prints totals.
-  $sudo_cmd bpftrace -q -e "$bt_script" -p "$cmd_pid" "$cmd_pid" >"$bt_out" &
+  eval '$sudo_cmd bpftrace -q -e "$bt_script" -p "$cmd_pid" "$cmd_pid" >"$bt_out" '"$gate_fd"'>&- &'
   bt_pid=$!
 }
 
@@ -827,12 +835,12 @@ linux_measurement_await_ready() {
   # first time they run on a fresh host. Wait long enough to keep fast commands
   # gated until the tracer has really started.
   for ((i = 0; i < 600; i++)); do
-    if grep -q '^NETTOTALIZER_READY$' "$bt_out" 2>/dev/null; then
+    if run_gate_helper grep -q '^NETTOTALIZER_READY$' "$bt_out" 2>/dev/null; then
       return 0
     fi
 
     kill -0 "$bt_pid" 2>/dev/null || return 2
-    sleep 0.05
+    run_gate_helper sleep 0.05
   done
 
   return 1
