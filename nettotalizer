@@ -31,7 +31,7 @@
 #   macOS has no simple, stable, unprivileged event stream for per-process socket
 #   byte accounting. The macOS backend therefore polls nettop against the visible
 #   process tree. That is good for long-lived children, but short-lived download
-#   helpers can still finish between polls. When process samples obviously
+#   helpers can still finish between polls. When process samples appear to
 #   undercount receive bytes, totalizer may fall back to the default-interface
 #   byte delta. That catches tools like Homebrew better, but it is an estimate:
 #   it can include unrelated system traffic and counts interface bytes, not just
@@ -400,7 +400,7 @@ parse_interface_bytes() {
 
   # Choose the first link row (otherwise the first match) before deciding
   # validity. Never replace a malformed link row with per-address counters.
-  LC_ALL=C awk -v iface="$iface" '
+  LC_ALL=C NT_IFACE="$iface" awk '
     function counter(value) {
       if (value !~ /^[0-9]+$/) return "-"
       sub(/^0+/, "", value)
@@ -411,8 +411,8 @@ parse_interface_bytes() {
       return value
     }
 
-    $1 == "Name" {
-      if (header++ || $2 != "Mtu" || $3 != "Network" || $4 != "Address") exit 1
+    $1 == "Name" && $2 == "Mtu" && $3 == "Network" && $4 == "Address" {
+      if (++header != 1) exit 1
       width = NF
       packets = ($5 == "Ipkts")
       for (i = 5; i <= NF; i++) {
@@ -422,7 +422,8 @@ parse_interface_bytes() {
       next
     }
 
-    header && $1 == iface && !link {
+    # Prefix both tokens so numeric-looking names compare literally.
+    header && ("x" $1) == ("x" ENVIRON["NT_IFACE"]) && !link {
       is_link = ($3 ~ /^<Link#/)
       if (found && !is_link) next
       found = 1
@@ -670,7 +671,7 @@ run_macos() {
   #   5. Every poll, discover currently-live descendants and ask nettop for a
   #      one-shot CSV snapshot for every PID we know about.
   #   6. After the command exits, sum each PID's maximum observed counters.
-  #   7. If nettop clearly missed receive traffic, optionally replace the result
+  #   7. If nettop may have missed receive traffic, optionally replace the result
   #      with the default-interface byte delta and warn that it is an estimate.
   #
   # This is intentionally conservative in what it claims. The process-tree total

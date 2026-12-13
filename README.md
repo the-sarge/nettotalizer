@@ -211,14 +211,13 @@ it reports default-interface byte deltas.
 On **macOS**, the backend is polling-based:
 
 - Commands shorter than ~ 1 second can finish before `nettop`'s first sample.
-  When this happens, `nettotalizer` prints a `no samples captured` warning
-  and reports zero — better that than a silent zero with no explanation.
+  If no interface estimate is selected, `nettotalizer` prints a `no samples captured` warning and reports zero.
 - Very short-lived child processes can fork and exit between 100 ms polls,
   in which case their bytes go unobserved by `nettop`. The interface-delta
   fallback often catches these cases, at the cost of including unrelated
   system traffic in the estimate.
 
-On macOS, the fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface count can suggest an undercount, but cannot establish one. The closing read still includes sampler cleanup. If either reading is unavailable or a counter decreases, the process-scoped result stands.
+On macOS, the fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. The closing read still includes sampler cleanup. If either reading is unavailable or a counter decreases, the process-scoped result stands.
 
 On **Linux**, the `bpftrace` backend depends on kernel probes. It does not
 cover raw sockets, `AF_PACKET`, or other nonstandard network paths. It also

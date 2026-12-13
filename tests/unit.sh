@@ -295,6 +295,12 @@ assert_eq "4200 2600" "$out" "interface bytes: realistic BSD layout"
 out=$(printf '%s\n' "$bsd" | parse_interface_bytes wg0); rc=$?
 assert_eq "" "$out" "interface bytes: absent interface yields no output"
 assert_eq 1 "$rc" "interface bytes: absent interface yields nonzero status"
+# Interface names are literal tokens, even when awk sees equal numbers.
+out=$(printf '%s\n' 'Name Mtu Network Address Ibytes Obytes' \
+  '1e00 1500 <Link#1> 00:11:22:33:44:55 131072 2000' \
+  '1e0 1500 <Link#2> 00:11:22:33:44:56 0 2000' | parse_interface_bytes 1e0)
+assert_eq "0 2000" "$out" "interface bytes: exact name"
+
 # A missing Coll on the preferred link row does not make it addressless.
 if printf '%s\n' "${macos_reordered% 0}" | parse_interface_bytes en0 >/dev/null; then
   fail "shifted counters accepted"
@@ -334,7 +340,7 @@ ok "interface measurement"
 
 # ---------------------------------------------------------------------------
 # should_use_interface_fallback: prefer the interface delta only when process
-# samples clearly undercounted received bytes.
+# samples may have undercounted received bytes.
 # ---------------------------------------------------------------------------
 should_use_interface_fallback 0 70000 && r=use || r=keep
 assert_eq use "$r" "fallback: zero process rx, large interface delta -> use"
