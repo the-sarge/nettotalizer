@@ -203,6 +203,17 @@ measured_command_noop() {
   :
 }
 
+# A worker can itself exit with a signal status. Only repeat a wait when
+# the parent also observed an interruption. Worker status is not a result.
+drain_adapter_job() {
+  local drain_interrupted
+  while true; do
+    drain_interrupted=0
+    wait "$1" 2>/dev/null
+    [ "$?" -gt 128 ] && [ "$drain_interrupted" -eq 1 ] || return 0
+  done
+}
+
 terminate_measured_command_adapter_jobs() {
   local child
 
@@ -239,13 +250,13 @@ abort_measured_command_before_release() {
   local signal=$1
   local status=${2:-}
 
-  trap - INT
-  trap - TERM
+  command_phase=finishing
+  trap '' INT TERM
   close_command_gate
 
   terminate_measured_command_adapter_jobs
   [ -n "${measured_command_adapter_stop:-}" ] &&
-    "$measured_command_adapter_stop" 2>/dev/null
+    "$measured_command_adapter_stop" abort 2>/dev/null
 
   if [ -n "$signal" ]; then
     stop_measured_command_before_release "$signal"
@@ -265,7 +276,9 @@ interrupt_measured_command() {
       abort_measured_command_before_release "$1" "$2"
       exit "$2"
       ;;
-    registering|releasing)
+    finishing) drain_interrupted=1 ;;
+    registering|releasing|stopping)
+      drain_interrupted=1
       pending_signal=$1
       pending_status=$2
       ;;
@@ -349,7 +362,7 @@ run_measured_command_lifecycle() {
 }
 
 run_gated_lifecycle() {
-  local ready_status exit_code
+  local ready_status drain_interrupted
   gate_entered=1
   trap 'interrupt_measured_command INT 130' INT
   trap 'interrupt_measured_command TERM 143' TERM
@@ -370,8 +383,14 @@ run_gated_lifecycle() {
 
   if [ "$ready_status" -eq 2 ]; then
     echo "$prog: $adapter_failed_message; running unmeasured" >&2
-    "$adapter_stop"
+    # Complete this abort once, even if cancellation arrives during it.
+    command_phase=stopping
+    "$adapter_stop" abort
     measured_command_adapter_stop=
+    command_phase=waiting
+    if [ -n "$pending_signal" ]; then
+      interrupt_measured_command "$pending_signal" "$pending_status"
+    fi
   else
     measured_command_measurement_started=1
     if [ "$ready_status" -ne 0 ]; then
@@ -385,12 +404,13 @@ run_gated_lifecycle() {
     "$adapter_after_release"
   fi
   wait_for_command
-  exit_code=$?
+  measured_command_exit_code=$? command_phase=finishing cmd_pid=
 
   if [ "$measured_command_measurement_started" -eq 1 ]; then
-    "$adapter_stop"
+    "$adapter_stop" normal
   fi
-  measured_command_exit_code=$exit_code
+  # The local phase ends here. Protect summary and EXIT cleanup as well.
+  trap '' INT TERM
 }
 
 descendant_pids() {
@@ -539,9 +559,10 @@ macos_measurement_start() {
   # can leave redirected output empty when it is killed after the command exits.
   (
     close_command_gate
-    local nettop_pid
+    local nettop_pid stop_pending=0
 
     macos_sampler_cleanup() {
+      trap '' HUP INT TERM
       [ -n "${nettop_pid:-}" ] || return 0
 
       kill -TERM "$nettop_pid" 2>/dev/null || true
@@ -565,8 +586,16 @@ macos_measurement_start() {
         nettop_args+=(-p "$pid")
       done
 
+      # The parent can only see this sampler. Defer a stop across launch
+      # until we own the nested PID, then restore immediate cleanup.
+      trap 'stop_pending=1' HUP INT TERM
       nettop "${nettop_args[@]}" >>"$output" 2>/dev/null &
       nettop_pid=$!
+      trap 'macos_sampler_cleanup; exit 0' HUP INT TERM
+      if [ "$stop_pending" -eq 1 ]; then
+        macos_sampler_cleanup
+        exit 0
+      fi
       wait "$nettop_pid"
       nettop_status=$?
       nettop_pid=
@@ -633,7 +662,7 @@ macos_measurement_await_ready() {
 macos_measurement_stop() {
   [ -n "${sampler_pid:-}" ] || return 0
   kill -TERM "$sampler_pid" 2>/dev/null || true
-  wait "$sampler_pid" 2>/dev/null || true
+  drain_adapter_job "$sampler_pid"
 }
 
 parse_nettop_samples() {
@@ -856,8 +885,12 @@ linux_measurement_await_ready() {
 
 linux_measurement_stop() {
   [ -n "${bt_pid:-}" ] || return 0
-  kill -INT "$bt_pid" 2>/dev/null || true
-  wait "$bt_pid" 2>/dev/null || true
+  if [ "$1" = normal ]; then
+    kill -INT "$bt_pid" 2>/dev/null || true
+  else
+    kill -TERM "$bt_pid" 2>/dev/null || true
+  fi
+  drain_adapter_job "$bt_pid"
 }
 
 parse_bpftrace_totals() {

@@ -205,6 +205,27 @@ assert_forward_handlers_flag_signal_seen() {
   ok "forward handlers flag a forwarded signal"
 }
 
+# A worker killed by TERM and a wait interrupted by TERM both yield 143.
+# Only the latter leaves a wait outstanding.
+assert_sampler_drained() {
+  local sampler_pid=1234 waits=0 command_phase=finishing
+  kill() { return 0; }
+  wait() {
+    waits=$((waits + 1))
+    if [ "$waits" -eq 1 ]; then
+      interrupt_measured_command TERM 143
+    elif [ "$waits" -gt 2 ]; then
+      exit 1
+    fi
+    return 143
+  }
+  macos_measurement_stop normal
+  unset -f wait kill
+  assert_eq 2 "$waits" "retry only the interrupted sampler wait"
+  ok "sampler shutdown drains interrupted wait"
+}
+assert_sampler_drained
+
 assert_wait_for_command_recovers_interrupted_exit_127
 assert_wait_for_command_recovers_interrupted_exit_42
 assert_wait_for_command_keeps_normal_reaped_status

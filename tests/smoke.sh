@@ -640,6 +640,12 @@ if kill -0 "$(cat "$tmpdir/registering/pid")" 2>/dev/null; then
 fi
 ok "command release registration cancellation"
 
+for platform in macos linux registration; do
+  bash "$script_dir/shutdown.sh" "$tmpdir/drain-$platform" "$platform" ||
+    fail "$platform interrupted adapter shutdown"
+  ok "$platform interrupted adapter shutdown"
+done
+
 for mode in ready timeout failure died writing read gone lost rejected; do
   bash "$script_dir/release.sh" "$tmpdir/release-$mode" "$mode" 2>"$tmpdir/release.err" || {
     cat "$tmpdir/release.err" >&2
