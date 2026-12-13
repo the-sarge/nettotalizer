@@ -101,6 +101,16 @@ case "${NETTOTALIZER_FAKE_BPFTRACE_MODE:-ready}" in
     printf 'NETTOTALIZER_RX 2048\n'
     printf 'NETTOTALIZER_TX 512\n'
     ;;
+  silent-end|partial-end)
+    printf 'NETTOTALIZER_READY\n'
+    if [ "$NETTOTALIZER_FAKE_BPFTRACE_MODE" = partial-end ]; then
+      printf 'NETTOTALIZER_RX 1536\n'
+    fi
+    # Stay alive through readiness like bpftrace -p (the fifth argument is the PID).
+    while kill -0 "$5" 2>/dev/null; do
+      sleep 0.05
+    done
+    ;;
   fail-before-ready)
     exit 7
     ;;
@@ -147,6 +157,26 @@ tail -n 3 "$tmpdir/linux-ready.err" | grep -q '^received 2.0KB$' ||
 tail -n 3 "$tmpdir/linux-ready.err" | grep -q '^sent 512B$' ||
   fail "Linux ready-gated sent summary mismatch"
 ok "Linux command waits for tracer readiness"
+
+NETTOTALIZER_FAKE_UNAME=Linux \
+  NETTOTALIZER_FAKE_BPFTRACE_MODE=silent-end \
+  PATH="$tmpdir/bin:$PATH" \
+  ./nettotalizer sh -c 'echo silent-end' \
+  >"$tmpdir/silent-end.out" 2>"$tmpdir/silent-end.err"
+assert_eq 0 "$?" "Linux missing totals preserve exit code"
+assert_eq silent-end "$(cat "$tmpdir/silent-end.out")" "Linux missing totals preserve stdout"
+assert_eq "nettotalizer: bpftrace measurement failed" "$(cat "$tmpdir/silent-end.err")" "Linux missing totals warn without a summary"
+ok "Linux missing totals after readiness"
+
+NETTOTALIZER_FAKE_UNAME=Linux \
+  NETTOTALIZER_FAKE_BPFTRACE_MODE=partial-end \
+  PATH="$tmpdir/bin:$PATH" \
+  ./nettotalizer sh -c 'echo partial-end; exit 42' \
+  >"$tmpdir/partial-end.out" 2>"$tmpdir/partial-end.err"
+assert_eq 42 "$?" "Linux partial totals preserve exit code"
+assert_eq partial-end "$(cat "$tmpdir/partial-end.out")" "Linux partial totals preserve stdout"
+assert_eq "nettotalizer: bpftrace TX unavailable, received 1536 bytes" "$(cat "$tmpdir/partial-end.err")" "Linux partial totals warn without a summary"
+ok "Linux partial totals after readiness"
 
 stdin_ready_file="$tmpdir/bpftrace-stdin-ready"
 printf 'abc\n' | NETTOTALIZER_FAKE_UNAME=Linux \
@@ -294,6 +324,15 @@ case "${NETTOTALIZER_FAKE_NETTOP_MODE:-ready}" in
     printf ',bytes_in,bytes_out,\n'
     printf 'bash.%s,0,0,\n' "$$"
     ;;
+  observed)
+    printf ',bytes_in,bytes_out,\n'
+    printf '%s\n' "${NETTOTALIZER_ROWS:-command.42,123,45,}"
+    if [ -e "$NETTOTALIZER_SAMPLE.ready" ]; then
+      : >"$NETTOTALIZER_SAMPLE"
+    else
+      : >"$NETTOTALIZER_SAMPLE.ready"
+    fi
+    ;;
   pre-release-row-then-empty)
     count_file=${NETTOTALIZER_FAKE_NETTOP_COUNT_FILE:?}
     count=$(cat "$count_file" 2>/dev/null || printf '0')
@@ -405,7 +444,7 @@ assert_measured_signal_preserves_exit_code() {
     NETTOTALIZER_FAKE_NETTOP_MODE=ready \
     PATH="$tmpdir/bin:$PATH" \
     perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV; die "exec failed: $!\n"' \
-      ./nettotalizer sh -c 'printf r >"$1"; trap "exit $2" '"$signal"'; while :; do sleep 0.1; done' sh "$ready_file" "$expected" \
+      ./nettotalizer sh -c 'trap "exit $2" '"$signal"'; printf r >"$1"; while :; do sleep 0.1; done' sh "$ready_file" "$expected" \
     >"$tmpdir/measured-$signal.out" 2>"$tmpdir/measured-$signal.err" &
   wrapper_pid=$!
 
@@ -684,7 +723,7 @@ assert_eq macos-no-network "$(cat "$tmpdir/macos-pre-ready.out")" \
   "macOS pre-ready interface traffic stdout"
 [ -e "$pre_ready_traffic_file" ] ||
   fail "macOS fake sampler did not simulate pre-release interface traffic"
-if grep -q 'process samples undercounted received bytes' "$tmpdir/macos-pre-ready.err"; then
+if grep -q 'interface delta estimate' "$tmpdir/macos-pre-ready.err"; then
   fail "macOS fallback included pre-release interface traffic"
 fi
 tail -n 3 "$tmpdir/macos-pre-ready.err" | grep -q '^total 0B$' ||
@@ -694,6 +733,102 @@ tail -n 3 "$tmpdir/macos-pre-ready.err" | grep -q '^received 0B$' ||
 tail -n 3 "$tmpdir/macos-pre-ready.err" | grep -q '^sent 0B$' ||
   fail "macOS pre-ready interface traffic sent summary mismatch"
 ok "macOS fallback ignores pre-release interface traffic"
+
+cat >"$tmpdir/bin/netstat" <<'EOF'
+#!/usr/bin/env sh
+case "$NETTOTALIZER_FAKE_UNAME:$*" in
+  "Darwin:-ibn"|"FreeBSD:-ibn -I em0") ;;
+  *) exit 1 ;;
+esac
+echo 'Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll'
+if [ ! -e "$NETTOTALIZER_SAMPLE.start" ]; then
+  : >"$NETTOTALIZER_SAMPLE.start"
+  [ "$reading" = missing ] && exit 0
+  rx=0 tx=2000
+else
+  rx=131072 tx=6096
+  case "$reading" in
+    reset) tx=100 ;;
+    malformed) rx=- ;;
+  esac
+fi
+echo "em0 1500 <Link#1> 00:11:22:33:44:55 10 0 $rx 20 0 $tx 0"
+if [ "$reading" = failed ] && [ "$rx" = 131072 ]; then exit 1; fi
+EOF
+chmod +x "$tmpdir/bin/netstat" || fail "chmod fake netstat failed"
+
+# A measured executable can share a name with a shell helper.
+cat >"$tmpdir/bin/read_interface" <<'EOF'
+#!/usr/bin/env sh
+if [ "$NETTOTALIZER_FAKE_UNAME" = Darwin ]; then
+  tries=0
+  until [ -e "$NETTOTALIZER_SAMPLE" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 200 ] || exit 1
+    sleep 0.01
+  done
+fi
+printf '%s' "$iface_platform"
+exit 19
+EOF
+chmod +x "$tmpdir/bin/read_interface" || fail "chmod measured command failed"
+
+for reading in missing zero reset malformed failed; do
+  for os in Darwin FreeBSD; do
+    NETTOTALIZER_FAKE_UNAME=$os NETTOTALIZER_FAKE_NETTOP_MODE=observed \
+      NETTOTALIZER_SAMPLE="$tmpdir/$os-$reading" reading=$reading PATH="$tmpdir/bin:$PATH" \
+      iface_platform=client_mode ./nettotalizer read_interface >"$tmpdir/result.out" 2>"$tmpdir/result.err"
+    assert_eq 19 "$?" "$os $reading status"
+    assert_eq client_mode "$(cat "$tmpdir/result.out")" "$os $reading stdout"
+    err="$tmpdir/result.err"
+    if [ "$reading" = zero ]; then
+      grep -q '^received 128.0KB$' "$err" || fail "$os ignored zero baseline"
+    elif [ "$os" = Darwin ]; then
+      grep -q '^received 123B$' "$err" && grep -q '^sent 45B$' "$err" ||
+        fail "macOS $reading replaced process counts"
+    else
+      case "$reading" in
+        missing) warning='running unmeasured' ;;
+        reset) warning='received 131072 bytes' ;;
+        malformed) warning='sent 4096 bytes' ;;
+        failed) warning='incomplete em0 interface delta estimate' ;;
+      esac
+      grep -q "$warning" "$err" || fail "BSD $reading warning"
+      if grep -Eq '^(total|received|sent) ' "$err"; then
+        fail "BSD $reading printed a summary"
+      fi
+    fi
+    ok "$os $reading interface reading"
+  done
+done
+
+err="$tmpdir/result.err"
+check_macos_samples() {
+  NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_NETTOP_MODE=observed \
+    NETTOTALIZER_SAMPLE="$tmpdir/$1" NETTOTALIZER_ROWS="$2" reading="$3" \
+    PATH="$tmpdir/bin:$PATH" iface_platform=client_mode ./nettotalizer read_interface \
+    >"$tmpdir/result.out" 2>"$err"
+  assert_eq 19 "$?" "macOS $1 status"
+  assert_eq client_mode "$(cat "$tmpdir/result.out")" "macOS $1 stdout"
+}
+
+check_macos_samples damaged 'command.42,100000,' missing
+assert_eq 'nettotalizer: nettop measurement unavailable, received 100000 bytes' \
+  "$(cat "$err")" "macOS damaged samples give only directional evidence"
+
+check_macos_samples mixed 'command.42,123,45,
+child.43,999bad,50,' missing
+assert_eq 'nettotalizer: incomplete nettop coverage, using complete samples only
+total 168B
+received 123B
+sent 45B' "$(cat "$err")" "macOS mixed samples warn before complete counts"
+
+check_macos_samples estimate 'command.42,100000,' zero
+assert_eq 'nettotalizer: process samples may undercount received bytes; using em0 interface delta estimate that can include unrelated traffic
+total 132.0KB
+received 128.0KB
+sent 4.0KB' "$(cat "$err")" "macOS estimate takes precedence over damaged samples"
+ok "macOS distinguishes damaged and mixed samples and selects an eligible estimate"
 
 cat >"$tmpdir/bin/netstat" <<EOF
 #!/usr/bin/env sh
@@ -728,7 +863,7 @@ rc=$?
 assert_eq 0 "$rc" "macOS addressless interface fallback exit code"
 assert_eq macos-utun-fallback "$(cat "$tmpdir/macos-utun.out")" \
   "macOS addressless interface fallback stdout"
-grep -q 'process samples undercounted received bytes; using utun0 interface delta' \
+grep -q 'process samples may undercount received bytes; using utun0 interface delta estimate that can include unrelated traffic' \
   "$tmpdir/macos-utun.err" ||
   fail "macOS addressless interface fallback warning missing"
 tail -n 3 "$tmpdir/macos-utun.err" | grep -q '^total 132.0KB$' ||

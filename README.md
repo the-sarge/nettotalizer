@@ -136,6 +136,10 @@ received 5.3KB
 sent 831B
 ```
 
+On Linux, scripts that read stderr should allow for a missing summary. If either final `bpftrace` count is missing or malformed, `nettotalizer` prints a warning instead of the three lines above. The warning includes any surviving count in bytes. Explicit zeroes still produce a normal summary.
+
+On macOS, damaged `nettop` output can also leave a script without a summary. Unless an interface estimate is selected, `nettotalizer` warns and summarizes only rows with both counters. If none are complete, it reports any separately observed directions in the warning and omits the summary. Without an estimate, a capture with no rows and no damage still produces a warning and a zero summary.
+
 If you want to combine `nettotalizer` with `time`, you should wrap `nettotalizer` with `time`, and not the other way around:
 
 ```sh
@@ -210,12 +214,13 @@ it reports default-interface byte deltas.
 On **macOS**, the backend is polling-based:
 
 - Commands shorter than ~ 1 second can finish before `nettop`'s first sample.
-  When this happens, `nettotalizer` prints a `no samples captured` warning
-  and reports zero — better that than a silent zero with no explanation.
+  If no interface estimate is selected, `nettotalizer` prints a `no samples captured` warning and reports zero.
 - Very short-lived child processes can fork and exit between 100 ms polls,
   in which case their bytes go unobserved by `nettop`. The interface-delta
   fallback often catches these cases, at the cost of including unrelated
   system traffic in the estimate.
+
+On macOS, only complete samples count toward the receive threshold for fallback. With no complete samples, the comparison uses zero. A selected fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. The closing read still includes sampler cleanup. If either reading is unavailable or a counter decreases, the process-scoped result stands.
 
 On **Linux**, the `bpftrace` backend depends on kernel probes. It does not
 cover raw sockets, `AF_PACKET`, or other nonstandard network paths. It also
@@ -227,6 +232,8 @@ than process-scoped socket totals. They can include unrelated host traffic
 during the wrapped command's runtime, and they can miss traffic that leaves
 through another interface because of VPNs, jails, routing tables, or split
 routing.
+
+On BSD, a missing baseline runs the command unmeasured. If a closing read fails or either counter decreases, `nettotalizer` now warns and omits the three-line summary instead of reporting a zero for missing traffic. The warning includes any independently known directional difference. The command’s exit status is preserved.
 
 Unsupported platforms run the wrapped command unmeasured after printing a
 warning.

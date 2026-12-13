@@ -220,7 +220,7 @@ assert_eq "1.00GB"  "$(format_bytes 1073741824)" "format_bytes: GB boundary"
 ok "format_bytes"
 
 # ---------------------------------------------------------------------------
-# parse_bpftrace_totals: bpftrace END output -> "rx tx"
+# parse_bpftrace_totals: bpftrace END output -> "rx tx" or surviving direction on failure
 # ---------------------------------------------------------------------------
 out=$(printf 'NETTOTALIZER_READY\nNETTOTALIZER_RX 2048\nNETTOTALIZER_TX 512\n' | parse_bpftrace_totals)
 assert_eq "2048 512" "$out" "bpftrace totals: basic rx/tx"
@@ -229,11 +229,24 @@ out=$(printf 'NETTOTALIZER_RX 10\nNETTOTALIZER_RX 2048\nNETTOTALIZER_TX 1\nNETTO
 assert_eq "2048 512" "$out" "bpftrace totals: last value wins"
 
 out=$(printf 'NETTOTALIZER_READY\n' | parse_bpftrace_totals)
-assert_eq "0 0" "$out" "bpftrace totals: missing values are zero"
+assert_eq 1 "$?" "bpftrace totals: readiness alone is not a measurement"
+assert_eq "" "$out" "bpftrace totals: no surviving direction"
+
+out=$(printf 'NETTOTALIZER_RX 0\nNETTOTALIZER_TX 0\n' | parse_bpftrace_totals)
+assert_eq 0 "$?" "bpftrace totals: explicit zeroes are usable"
+assert_eq "0 0" "$out" "bpftrace totals: measured zeroes"
+
+out=$(printf 'NETTOTALIZER_RX 1536\n' | parse_bpftrace_totals)
+assert_eq 1 "$?" "bpftrace totals: missing TX"
+assert_eq "RX 1536" "$out" "bpftrace totals: preserve known RX"
+
+out=$(printf 'NETTOTALIZER_RX 10\nNETTOTALIZER_TX 512\nNETTOTALIZER_RX 20bad\n' | parse_bpftrace_totals)
+assert_eq 1 "$?" "bpftrace totals: malformed final RX invalidates earlier value"
+assert_eq "TX 512" "$out" "bpftrace totals: preserve known TX"
 ok "parse_bpftrace_totals"
 
 # ---------------------------------------------------------------------------
-# parse_nettop_samples: accumulated nettop CSV snapshots -> "samples rx tx"
+# parse_nettop_samples: accumulated nettop CSV snapshots -> "samples rx tx [known_rx known_tx]"
 # ---------------------------------------------------------------------------
 out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.123,100,200,' 'curl.456,300,400,' | parse_nettop_samples)
 assert_eq "2 400 600" "$out" "nettop samples: sums distinct PIDs"
@@ -242,17 +255,34 @@ out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.123,100,200,' ',bytes_in,bytes_
 assert_eq "2 150 250" "$out" "nettop samples: dedupes exec rename, keeps max"
 
 out=$(printf '%s\n' ',bytes_in,bytes_out,' | parse_nettop_samples)
+assert_eq 0 "$?" "nettop samples: valid header alone is undamaged"
 assert_eq "0 0 0" "$out" "nettop samples: header-only reports zero samples"
 
 # A zero-byte data row is still a sample: samples=1 must differ from samples=0,
-# because run_macos warns only when nothing was sampled at all.
+# because run_macos distinguishes an empty capture from measured zero.
 out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.123,0,0,' | parse_nettop_samples)
+assert_eq 0 "$?" "nettop samples: measured zero is undamaged"
 assert_eq "1 0 0" "$out" "nettop samples: zero-byte row still counts as sampled"
 
 # Columns are discovered by header name, not position: a swapped header still maps
 # rx/tx correctly.
 out=$(printf '%s\n' ',bytes_out,bytes_in,' 'curl.456,400,300,' | parse_nettop_samples)
 assert_eq "1 300 400" "$out" "nettop samples: maps columns by header, not position"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,' 'curl.456,300,' | parse_nettop_samples)
+assert_eq 1 "$?" "nettop samples: missing TX signals damage"
+assert_eq "0 0 0 300 -" "$out" "nettop samples: RX alone is diagnostic only"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.42,9007199254740993,-' 'curl.42,200,?' 'curl.42,,0' 'sh.43,2,-' | parse_nettop_samples)
+assert_eq 1 "$?" "nettop samples: disjoint observations remain damaged"
+assert_eq "0 0 0 9007199254740995 0" "$out" "nettop samples: separate directional maxima across exec"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,bytes_out,' | parse_nettop_samples)
+assert_eq 1 "$?" "nettop samples: duplicate header alone signals damage"
+assert_eq "0 0 0 - -" "$out" "nettop samples: malformed header has no evidence"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,' ',bytes_in,bad,' 'curl.42,30,60,' | parse_nettop_samples)
+assert_eq "0 0 0 - -" "$out" "nettop samples: malformed repeated header clears columns"
 ok "parse_nettop_samples"
 
 # ---------------------------------------------------------------------------
@@ -295,55 +325,52 @@ assert_eq "4200 2600" "$out" "interface bytes: realistic BSD layout"
 out=$(printf '%s\n' "$bsd" | parse_interface_bytes wg0); rc=$?
 assert_eq "" "$out" "interface bytes: absent interface yields no output"
 assert_eq 1 "$rc" "interface bytes: absent interface yields nonzero status"
+# Interface names are literal tokens, even when awk sees equal numbers.
+out=$(printf '%s\n' 'Name Mtu Network Address Ibytes Obytes' \
+  '1e00 1500 <Link#1> 00:11:22:33:44:55 131072 2000' \
+  '1e0 1500 <Link#2> 00:11:22:33:44:56 0 2000' | parse_interface_bytes 1e0)
+assert_eq "0 2000" "$out" "interface bytes: exact name"
+
+# A missing Coll on the preferred link row does not make it addressless.
+if printf '%s\n' "${macos_reordered% 0}" | parse_interface_bytes en0 >/dev/null; then
+  fail "shifted counters accepted"
+fi
+if printf '%s\n' "${macos_std/Ierrs/Ibytes}" | parse_interface_bytes en0 >/dev/null; then
+  fail "ambiguous header accepted"
+fi
 ok "parse_interface_bytes"
 
 # ---------------------------------------------------------------------------
-# interface_bytes / bsd_interface_bytes wrappers: not-found contracts differ
-# (macOS returns "0 0"; BSD returns empty + nonzero). Stub netstat to drive them.
-# ---------------------------------------------------------------------------
+# A real zero opens a window. A route change must not switch the closing read.
+route() { printf 'interface: %s\n' "$default"; }
 netstat() {
-  printf '%s\n' \
-    'Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll' \
-    'en0 1500 <Link#5> 00:11:22:33:44:55 10 0 1000 20 0 2000 0'
+  [ "$*" = "-ibn -I em0" ] || return 1
+  echo 'Name Mtu Network Address Ibytes Obytes'
+  echo "em0 1500 <Link#1> 00:11:22:33:44:55 $received 42"
 }
-assert_eq "1000 2000" "$(interface_bytes en0)" "interface_bytes wrapper: present interface"
-assert_eq "0 0" "$(interface_bytes wg0)" "interface_bytes wrapper: absent interface -> 0 0"
-unset -f netstat
-
-netstat() {
-  # Honor -I <iface> so the wrapper's argument passing is part of the contract:
-  # if bsd_interface_bytes stopped passing -I "$iface", this stub emits nothing
-  # and the present-interface assertion below fails.
-  local want=
-  while [ $# -gt 0 ]; do
-    case $1 in
-      -I) want=$2; shift 2 ;;
-      *) shift ;;
-    esac
-  done
-  [ "$want" = em0 ] || return 0
-  printf '%s\n' \
-    'Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll' \
-    'em0 1500 <Link#1> 00:11:22:33:44:55 100 0 0 4200 200 0 2600 0'
-}
-assert_eq "4200 2600" "$(bsd_interface_bytes em0)" "bsd_interface_bytes wrapper: present interface"
-wrap_out=$(bsd_interface_bytes wg0); wrap_rc=$?
-assert_eq "" "$wrap_out" "bsd_interface_bytes wrapper: absent interface -> empty"
-assert_eq 1 "$wrap_rc" "bsd_interface_bytes wrapper: absent interface -> nonzero status"
-unset -f netstat
-ok "interface byte wrappers"
-
-# ---------------------------------------------------------------------------
-# clamped_delta: after-before, floored at zero (counters can reset/wrap).
-# ---------------------------------------------------------------------------
-assert_eq 500 "$(clamped_delta 1000 1500)" "clamped delta: normal increase"
-assert_eq 0 "$(clamped_delta 1500 1000)" "clamped delta: decrease floored to zero"
-assert_eq 0 "$(clamped_delta 4200 4200)" "clamped delta: no change is zero"
-ok "clamped_delta"
+default=em0
+received=0
+begin_interface bsd || fail "real zero baseline"
+default=em1
+received=9007199254740991
+finish_interface || fail "close on original interface"
+assert_eq "em0 9007199254740991 0" "$iface $iface_rx_delta $iface_tx_delta" "exact interface differences"
+default=em0
+received=9007199254740992
+if begin_interface bsd; then
+  fail "out-of-range counter accepted"
+fi
+route() { echo 'interface: em0'; return 1; }
+netstat() { echo 'default gateway em0'; return 1; }
+if [ -n "$(default_interface)" ]; then
+  fail "used output from failed route lookup"
+fi
+unset -f route netstat
+ok "interface measurement"
 
 # ---------------------------------------------------------------------------
 # should_use_interface_fallback: prefer the interface delta only when process
-# samples clearly undercounted received bytes.
+# samples may have undercounted received bytes.
 # ---------------------------------------------------------------------------
 should_use_interface_fallback 0 70000 && r=use || r=keep
 assert_eq use "$r" "fallback: zero process rx, large interface delta -> use"

@@ -21,7 +21,7 @@ A network summary derived only from the measured command's process tree — Linu
 _Avoid_: Exact count, true total
 
 **Interface delta estimate**:
-A network summary derived from the before/after byte delta of the default interface, rather than from the measured command's process tree. Includes unrelated host traffic, so it is always reported with a warning. It is the BSD backend's only measurement and the macOS backend's fallback when process samples visibly undercount received bytes.
+A network summary derived from the before/after byte delta of the default interface, rather than from the measured command's process tree. Includes unrelated host traffic, so it is always reported with a warning. It is the BSD backend's only measurement and the macOS backend's fallback when process samples may undercount received bytes.
 _Avoid_: Interface count, raw delta
 
 **Measurement window**:
