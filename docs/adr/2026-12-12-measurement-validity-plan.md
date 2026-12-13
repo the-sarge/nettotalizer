@@ -1,6 +1,6 @@
 # Measurement validity implementation plan
 
-2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 3 of 3 · Accepted, implementation pending · R1 independent · R2 needs [W1](2026-12-12-interface-window-plan.md) · [Vocabulary](../../GLOSSARY.md)
+2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 3 of 3 · R1 complete (#26) · R2 needs [W1](2026-12-12-interface-window-plan.md) · [Vocabulary](../../GLOSSARY.md)
 
 **Scope and history.** Start from the merged [sampler parsers (PR #7)](https://github.com/the-sarge/nettotalizer/pull/7). The older [closed extraction (PR #3)](https://github.com/the-sarge/nettotalizer/pull/3) is superseded. No unmerged code or unresolved review is needed. [W1](2026-12-12-interface-window-plan.md) owns BSD failures and eligibility of the interface delta estimate.
 
@@ -16,7 +16,7 @@ Each reader owns validity of its own observations. Deliver evidence through a pr
 
 | Slice | Disposition and delivery | Blocked by | Temporary seam |
 |---|---|---|---|
-| R1 | New · distinguish missing Linux totals from measured zero | None | None |
+| R1 | Complete · distinguish missing Linux totals from measured zero | None | None |
 | R2 | New · distinguish malformed macOS samples from silence | W1 | None |
 
 ## Implementation slices
@@ -66,7 +66,7 @@ The macOS runner owns the following selection order. Use only complete rows for 
 
 ## Acceptance criteria
 
-- [ ] R1 distinguishes an explicitly measured zero from missing or invalid final markers and reports a surviving direction without a fabricated total.
+- [x] R1 distinguishes an explicitly measured zero from missing or invalid final markers and reports a surviving direction without a fabricated total.
 - [ ] R2 preserves valid aggregation and warned empty captures, reports damaged observations as specified and defers to an eligible warned estimate.
 - [ ] The named runner fixtures preserve command streams and status and retain the normal three-line successful output.
 

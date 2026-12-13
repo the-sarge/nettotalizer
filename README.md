@@ -137,6 +137,8 @@ received 5.3KB
 sent 831B
 ```
 
+On Linux, scripts that read stderr should allow for a missing summary. If either final `bpftrace` count is missing or malformed, `nettotalizer` prints a warning instead of the three lines above. The warning includes any surviving count in bytes. Explicit zeroes still produce a normal summary.
+
 If you want to combine `nettotalizer` with `time`, you should wrap `nettotalizer` with `time`, and not the other way around:
 
 ```sh
