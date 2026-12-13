@@ -98,11 +98,15 @@ case "${NETTOTALIZER_FAKE_BPFTRACE_MODE:-ready}" in
     printf 'NETTOTALIZER_RX 2048\n'
     printf 'NETTOTALIZER_TX 512\n'
     ;;
-  silent-end)
+  silent-end|partial-end)
     printf 'NETTOTALIZER_READY\n'
-    ;;
-  partial-end)
-    printf 'NETTOTALIZER_READY\nNETTOTALIZER_RX 1536\n'
+    if [ "$NETTOTALIZER_FAKE_BPFTRACE_MODE" = partial-end ]; then
+      printf 'NETTOTALIZER_RX 1536\n'
+    fi
+    # Stay alive through readiness like bpftrace -p (the fifth argument is the PID).
+    while kill -0 "$5" 2>/dev/null; do
+      sleep 0.05
+    done
     ;;
   fail-before-ready)
     exit 7
