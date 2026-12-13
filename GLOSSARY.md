@@ -23,3 +23,15 @@ _Avoid_: Exact count, true total
 **Interface delta estimate**:
 A network summary derived from the before/after byte delta of the default interface, rather than from the measured command's process tree. Includes unrelated host traffic, so it is always reported with a warning. It is the BSD backend's only measurement and the macOS backend's fallback when process samples visibly undercount received bytes.
 _Avoid_: Interface count, raw delta
+
+**Measurement window**:
+The interval during which network activity can contribute to the measured command's network summary.
+_Avoid_: Sampling session
+
+**Measured zero**:
+A usable observation of zero bytes in a direction during the measurement window. An absent reading gives no such observation.
+_Avoid_: Missing value
+
+**Incomplete measurement**:
+A measurement with evidence for only part of the command's activity or only one direction of transfer.
+_Avoid_: Measured zero
