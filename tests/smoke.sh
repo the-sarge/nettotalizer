@@ -98,6 +98,16 @@ case "${NETTOTALIZER_FAKE_BPFTRACE_MODE:-ready}" in
     printf 'NETTOTALIZER_RX 2048\n'
     printf 'NETTOTALIZER_TX 512\n'
     ;;
+  silent-end|partial-end)
+    printf 'NETTOTALIZER_READY\n'
+    if [ "$NETTOTALIZER_FAKE_BPFTRACE_MODE" = partial-end ]; then
+      printf 'NETTOTALIZER_RX 1536\n'
+    fi
+    # Stay alive through readiness like bpftrace -p (the fifth argument is the PID).
+    while kill -0 "$5" 2>/dev/null; do
+      sleep 0.05
+    done
+    ;;
   fail-before-ready)
     exit 7
     ;;
@@ -144,6 +154,26 @@ tail -n 3 "$tmpdir/linux-ready.err" | grep -q '^received 2.0KB$' ||
 tail -n 3 "$tmpdir/linux-ready.err" | grep -q '^sent 512B$' ||
   fail "Linux ready-gated sent summary mismatch"
 ok "Linux command waits for tracer readiness"
+
+NETTOTALIZER_FAKE_UNAME=Linux \
+  NETTOTALIZER_FAKE_BPFTRACE_MODE=silent-end \
+  PATH="$tmpdir/bin:$PATH" \
+  ./nettotalizer sh -c 'echo silent-end' \
+  >"$tmpdir/silent-end.out" 2>"$tmpdir/silent-end.err"
+assert_eq 0 "$?" "Linux missing totals preserve exit code"
+assert_eq silent-end "$(cat "$tmpdir/silent-end.out")" "Linux missing totals preserve stdout"
+assert_eq "nettotalizer: bpftrace measurement failed" "$(cat "$tmpdir/silent-end.err")" "Linux missing totals warn without a summary"
+ok "Linux missing totals after readiness"
+
+NETTOTALIZER_FAKE_UNAME=Linux \
+  NETTOTALIZER_FAKE_BPFTRACE_MODE=partial-end \
+  PATH="$tmpdir/bin:$PATH" \
+  ./nettotalizer sh -c 'echo partial-end; exit 42' \
+  >"$tmpdir/partial-end.out" 2>"$tmpdir/partial-end.err"
+assert_eq 42 "$?" "Linux partial totals preserve exit code"
+assert_eq partial-end "$(cat "$tmpdir/partial-end.out")" "Linux partial totals preserve stdout"
+assert_eq "nettotalizer: bpftrace TX unavailable, received 1536 bytes" "$(cat "$tmpdir/partial-end.err")" "Linux partial totals warn without a summary"
+ok "Linux partial totals after readiness"
 
 stdin_ready_file="$tmpdir/bpftrace-stdin-ready"
 printf 'abc\n' | NETTOTALIZER_FAKE_UNAME=Linux \
