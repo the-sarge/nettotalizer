@@ -8,6 +8,16 @@ mode=$2
 mkdir "$dir" || exit 1
 sampler_released=$dir/released
 
+if [ "$mode" = registering ]; then
+  # Put TERM between background launch and assignment to the lifecycle PID.
+  run_command_background_gated() {
+    sleep 5 &
+    echo "$!" >"$dir/pid"
+    kill -TERM "$$"
+    cmd_pid=$!
+  }
+fi
+
 if [ "$mode" = read ]; then
   run_command_background_gated touch "$dir/launch" 8</dev/null
   wait "$cmd_pid"
@@ -56,13 +66,18 @@ printf() {
   fi
 }
 
+check_gate() {
+  if { : >&8; } 2>/dev/null; then touch "$dir/leak"; fi
+}
+
 start() {
-  ( if { : >&8; } 2>/dev/null; then touch "$dir/leak"; fi ) &
+  check_gate &
   wait "$!"
   [ "$mode" != failure ]
 }
 
 ready() {
+  check_gate
   case "$mode" in
     died) return 2 ;;
     timeout) return 1 ;;
@@ -82,10 +97,11 @@ after_release() {
 }
 
 stop() {
+  check_gate
   echo stop >>"$dir/stops"
 }
 
-run_measured_command_lifecycle start ready true after_release stop failed timeout \
+run_measured_command_lifecycle start ready check_gate after_release stop failed timeout \
   bash -c '
     if { : >&8; } 2>/dev/null; then touch "$1/leak"; fi
     trap "exit 42" TERM

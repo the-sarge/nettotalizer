@@ -591,6 +591,13 @@ if find "$leak_tmpdir" -name 'nettotalizer.*' -print -quit | grep -q .; then
 fi
 ok "gate open fallback runs once and cleans up"
 
+bash "$script_dir/release.sh" "$tmpdir/registering" registering 2>"$tmpdir/registering.err"
+assert_eq 143 "$?" "TERM during shim registration"
+if kill -0 "$(cat "$tmpdir/registering/pid")" 2>/dev/null; then
+  fail "TERM during registration left the waiting shim alive"
+fi
+ok "command release registration cancellation"
+
 for mode in ready timeout failure died writing read gone lost rejected; do
   bash "$script_dir/release.sh" "$tmpdir/release-$mode" "$mode" 2>"$tmpdir/release.err" || {
     cat "$tmpdir/release.err" >&2

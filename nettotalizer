@@ -266,7 +266,7 @@ interrupt_measured_command() {
       abort_measured_command_before_release "$1" "$2"
       exit "$2"
       ;;
-    releasing)
+    registering|releasing)
       pending_signal=$1
       pending_status=$2
       ;;
@@ -310,12 +310,12 @@ run_measured_command_lifecycle() {
   local adapter_failed_message=$6
   local adapter_timeout_message=$7
   local ready_status exit_code
-  local command_phase=waiting pending_signal= pending_status=
+  local command_phase=registering pending_signal= pending_status=
   shift 7
 
   measured_command_exit_code=0
   measured_command_measurement_started=0
-  measured_command_adapter_stop=$adapter_stop
+  measured_command_adapter_stop=
   measured_command_gate=$(tmpfile) || {
     echo "$prog: mktemp failed; running unmeasured" >&2
     run_command_unmeasured "$@"
@@ -339,27 +339,37 @@ run_measured_command_lifecycle() {
     return
   fi
 
-  run_command_background_gated "$@"
   trap 'interrupt_measured_command INT 130' INT
   trap 'interrupt_measured_command TERM 143' TERM
-
-  ready_status=2
-  if "$adapter_start" 8>&-; then
-    "$adapter_await_ready"
-    ready_status=$?
+  # Even a parent exit cannot give the read/write shim EOF. Take ownership
+  # of its PID before servicing a cancellation seen during the launch.
+  run_command_background_gated "$@"
+  command_phase=waiting
+  if [ -n "$pending_signal" ]; then
+    interrupt_measured_command "$pending_signal" "$pending_status"
   fi
 
-  if [ "$ready_status" -eq 2 ]; then
-    echo "$prog: $adapter_failed_message; running unmeasured" >&2
-    "$adapter_stop"
-    measured_command_adapter_stop=
-  else
-    measured_command_measurement_started=1
-    if [ "$ready_status" -ne 0 ]; then
-      echo "$prog: $adapter_timeout_message" >&2
+  # Keep the gate out of adapter jobs and their synchronous helpers.
+  {
+    measured_command_adapter_stop=$adapter_stop
+    ready_status=2
+    if "$adapter_start"; then
+      "$adapter_await_ready"
+      ready_status=$?
     fi
-    "$adapter_before_release"
-  fi
+
+    if [ "$ready_status" -eq 2 ]; then
+      echo "$prog: $adapter_failed_message; running unmeasured" >&2
+      "$adapter_stop"
+      measured_command_adapter_stop=
+    else
+      measured_command_measurement_started=1
+      if [ "$ready_status" -ne 0 ]; then
+        echo "$prog: $adapter_timeout_message" >&2
+      fi
+      "$adapter_before_release"
+    fi
+  } 8>&-
 
   release_measured_command || return
   if [ "$measured_command_measurement_started" -eq 1 ]; then
