@@ -321,6 +321,14 @@ case "${NETTOTALIZER_FAKE_NETTOP_MODE:-ready}" in
     printf ',bytes_in,bytes_out,\n'
     printf 'bash.%s,0,0,\n' "$$"
     ;;
+  observed)
+    printf ',bytes_in,bytes_out,\ncommand.42,123,45,\n'
+    if [ -e "$NETTOTALIZER_SAMPLE.ready" ]; then
+      : >"$NETTOTALIZER_SAMPLE"
+    else
+      : >"$NETTOTALIZER_SAMPLE.ready"
+    fi
+    ;;
   pre-release-row-then-empty)
     count_file=${NETTOTALIZER_FAKE_NETTOP_COUNT_FILE:?}
     count=$(cat "$count_file" 2>/dev/null || printf '0')
@@ -678,7 +686,7 @@ assert_eq macos-no-network "$(cat "$tmpdir/macos-pre-ready.out")" \
   "macOS pre-ready interface traffic stdout"
 [ -e "$pre_ready_traffic_file" ] ||
   fail "macOS fake sampler did not simulate pre-release interface traffic"
-if grep -q 'process samples undercounted received bytes' "$tmpdir/macos-pre-ready.err"; then
+if grep -q 'interface delta estimate' "$tmpdir/macos-pre-ready.err"; then
   fail "macOS fallback included pre-release interface traffic"
 fi
 tail -n 3 "$tmpdir/macos-pre-ready.err" | grep -q '^total 0B$' ||
@@ -688,6 +696,74 @@ tail -n 3 "$tmpdir/macos-pre-ready.err" | grep -q '^received 0B$' ||
 tail -n 3 "$tmpdir/macos-pre-ready.err" | grep -q '^sent 0B$' ||
   fail "macOS pre-ready interface traffic sent summary mismatch"
 ok "macOS fallback ignores pre-release interface traffic"
+
+cat >"$tmpdir/bin/netstat" <<'EOF'
+#!/usr/bin/env sh
+case "$NETTOTALIZER_FAKE_UNAME:$*" in
+  "Darwin:-ibn"|"FreeBSD:-ibn -I em0") ;;
+  *) exit 1 ;;
+esac
+echo 'Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll'
+if [ ! -e "$NETTOTALIZER_SAMPLE.start" ]; then
+  : >"$NETTOTALIZER_SAMPLE.start"
+  [ "$reading" = missing ] && exit 0
+  rx=0 tx=2000
+else
+  rx=131072 tx=6096
+  case "$reading" in
+    reset) tx=100 ;;
+    malformed) rx=- ;;
+  esac
+fi
+echo "em0 1500 <Link#1> 00:11:22:33:44:55 10 0 $rx 20 0 $tx 0"
+if [ "$reading" = failed ] && [ "$rx" = 131072 ]; then exit 1; fi
+EOF
+chmod +x "$tmpdir/bin/netstat" || fail "chmod fake netstat failed"
+
+# A measured executable can share a name with a shell helper.
+cat >"$tmpdir/bin/read_interface" <<'EOF'
+#!/usr/bin/env sh
+if [ "$NETTOTALIZER_FAKE_UNAME" = Darwin ]; then
+  tries=0
+  until [ -e "$NETTOTALIZER_SAMPLE" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 200 ] || exit 1
+    sleep 0.01
+  done
+fi
+printf '%s' "$iface_platform"
+exit 19
+EOF
+chmod +x "$tmpdir/bin/read_interface" || fail "chmod measured command failed"
+
+for reading in missing zero reset malformed failed; do
+  for os in Darwin FreeBSD; do
+    NETTOTALIZER_FAKE_UNAME=$os NETTOTALIZER_FAKE_NETTOP_MODE=observed \
+      NETTOTALIZER_SAMPLE="$tmpdir/$os-$reading" reading=$reading PATH="$tmpdir/bin:$PATH" \
+      iface_platform=client_mode ./nettotalizer read_interface >"$tmpdir/result.out" 2>"$tmpdir/result.err"
+    assert_eq 19 "$?" "$os $reading status"
+    assert_eq client_mode "$(cat "$tmpdir/result.out")" "$os $reading stdout"
+    err="$tmpdir/result.err"
+    if [ "$reading" = zero ]; then
+      grep -q '^received 128.0KB$' "$err" || fail "$os ignored zero baseline"
+    elif [ "$os" = Darwin ]; then
+      grep -q '^received 123B$' "$err" && grep -q '^sent 45B$' "$err" ||
+        fail "macOS $reading replaced process counts"
+    else
+      case "$reading" in
+        missing) warning='running unmeasured' ;;
+        reset) warning='received 131072 bytes' ;;
+        malformed) warning='sent 4096 bytes' ;;
+        failed) warning='incomplete em0 interface delta estimate' ;;
+      esac
+      grep -q "$warning" "$err" || fail "BSD $reading warning"
+      if grep -Eq '^(total|received|sent) ' "$err"; then
+        fail "BSD $reading printed a summary"
+      fi
+    fi
+    ok "$os $reading interface reading"
+  done
+done
 
 cat >"$tmpdir/bin/netstat" <<EOF
 #!/usr/bin/env sh
@@ -722,7 +798,7 @@ rc=$?
 assert_eq 0 "$rc" "macOS addressless interface fallback exit code"
 assert_eq macos-utun-fallback "$(cat "$tmpdir/macos-utun.out")" \
   "macOS addressless interface fallback stdout"
-grep -q 'process samples undercounted received bytes; using utun0 interface delta' \
+grep -q 'process samples may undercount received bytes; using utun0 interface delta estimate that can include unrelated traffic' \
   "$tmpdir/macos-utun.err" ||
   fail "macOS addressless interface fallback warning missing"
 tail -n 3 "$tmpdir/macos-utun.err" | grep -q '^total 132.0KB$' ||
