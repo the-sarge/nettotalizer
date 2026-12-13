@@ -109,6 +109,7 @@ printf() {
 }
 
 start() {
+  original_pid=$cmd_pid
   if [ "$mode" = ready ]; then
     perl -e 'print join(":", (stat $ARGV[0])[0,1]), "\n"' "$measured_command_gate" >"$dir/gate-id"
     has_gate || touch "$dir/control-failed"
@@ -147,16 +148,24 @@ after_release() {
 }
 
 stop() {
-  echo stop >>"$dir/stops"
+  echo "${1:-missing}" >>"$dir/stops"
+  if [ "${1:-}" = normal ]; then
+    [ -z "${cmd_pid:-}" ] || exit 1
+    kill -TERM "$$"
+  fi
 }
 
 run_measured_command_lifecycle start ready true after_release stop failed timeout \
   bash "$0" "$dir" child "$mode" 3>&2 8<<<eight 9<<<nine
 
-[ ! -e "$measured_command_gate" ] && [ "$(cat "$dir/stops")" = stop ] || exit 1
+case "$mode" in
+  failure|died|gone|rejected) expected_stop=abort ;;
+  *) expected_stop=normal ;;
+esac
+[ ! -e "$measured_command_gate" ] && [ "$(cat "$dir/stops")" = "$expected_stop" ] || exit 1
 case "$mode" in
   gone|rejected|lost)
-    [ ! -e "$dir/launch" ] && ! builtin kill -0 "$cmd_pid" 2>/dev/null || exit 1
+    [ ! -e "$dir/launch" ] && ! builtin kill -0 "$original_pid" 2>/dev/null || exit 1
     case "$mode" in
       lost)
         [ "$(cat "$dir/writes")" = write ] && [ -e "$sampler_released" ] &&
