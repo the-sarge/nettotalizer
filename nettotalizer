@@ -194,7 +194,7 @@ measured_command_cleanup() {
 }
 
 run_command_unmeasured() {
-  "$@"
+  command -- "$@"
   measured_command_exit_code=$?
   measured_command_measurement_started=0
 }
