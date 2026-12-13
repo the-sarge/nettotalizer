@@ -107,9 +107,6 @@ tmpfile() {
 }
 
 run_command_background_gated() {
-  local gate=$1
-  shift
-
   # Used by the measured paths that need a stable root PID before the real
   # command starts. A normal background launch lets fast commands start doing
   # network I/O before the sampler/tracer has attached. Instead, start a tiny
@@ -136,15 +133,13 @@ run_command_background_gated() {
     set -- perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; exec { $ARGV[0] } @ARGV; warn "$ARGV[0]: $!\n"; exit($! == 2 ? 127 : 126)' -- "$@"
   fi
   bash -c '
-    gate=$1
-    shift
-
     stdin_open=0
     if { exec 9<&0; } 2>/dev/null; then
       stdin_open=1
     fi
 
-    IFS= read -r _ < "$gate"
+    IFS= read -r -u 8 permission && [ -z "$permission" ] || exit 1
+    exec 8>&-
 
     if [ "$stdin_open" -eq 1 ]; then
       exec 0<&9 9<&-
@@ -154,7 +149,7 @@ run_command_background_gated() {
 
     exec "$@"
   ' \
-    "$prog-runner" "$gate" "$@" <&0 &
+    "$prog-runner" "$@" <&0 &
 
   cmd_pid=$!
 }
@@ -238,44 +233,72 @@ stop_measured_command_before_release() {
   kill -TERM "$cmd_pid" 2>/dev/null || true
   sleep 0.05
   kill -KILL "$cmd_pid" 2>/dev/null || true
-  wait "$cmd_pid" 2>/dev/null || true
+  wait "$cmd_pid" 2>/dev/null
 }
 
 abort_measured_command_before_release() {
   local signal=$1
-  local status=$2
+  local status=${2:-}
 
   trap - INT
   trap - TERM
+  exec 8>&-
 
   terminate_measured_command_adapter_jobs
   [ -n "${measured_command_adapter_stop:-}" ] &&
     "$measured_command_adapter_stop" 2>/dev/null
 
-  stop_measured_command_before_release "$signal"
+  if [ -n "$signal" ]; then
+    stop_measured_command_before_release "$signal"
+  else
+    wait "$cmd_pid" 2>/dev/null
+  fi
+  measured_command_exit_code=${status:-$?}
+  measured_command_measurement_started=0
 
   reap_measured_command_adapter_jobs
   measured_command_cleanup
-  exit "$status"
 }
 
-abort_measured_command_int() {
-  abort_measured_command_before_release INT 130
-}
-
-abort_measured_command_term() {
-  abort_measured_command_before_release TERM 143
+interrupt_measured_command() {
+  case ${command_phase:-running} in
+    waiting)
+      abort_measured_command_before_release "$1" "$2"
+      exit "$2"
+      ;;
+    releasing)
+      pending_signal=$1
+      pending_status=$2
+      ;;
+    running)
+      if [ "$1" = INT ]; then forward_int; else forward_term; fi
+      ;;
+  esac
 }
 
 release_measured_command() {
-  if [ -n "${measured_command_gate:-}" ] &&
-    [ -p "$measured_command_gate" ] &&
-    [ -n "${cmd_pid:-}" ] &&
-    kill -0 "$cmd_pid" 2>/dev/null; then
-    printf '\n' >"$measured_command_gate"
+  # Defer cancellation until the single permission byte has a result. There
+  # is no retry: on success even a vanished reader owns the original wait.
+  command_phase=releasing
+  if ! kill -0 "$cmd_pid" 2>/dev/null; then
+    abort_measured_command_before_release "" "$pending_status"
+    return 1
+  fi
+  if ! printf '\n' >&8; then
+    # The waiting shim also holds a writer, so closing ours cannot send EOF.
+    echo "$prog: command gate write failed" >&2
+    abort_measured_command_before_release TERM "$pending_status"
+    return 1
   fi
 
+  command_phase=running
+  if [ -n "$pending_signal" ]; then
+    interrupt_measured_command "$pending_signal" "$pending_status"
+    pending_signal=
+  fi
+  exec 8>&-
   measured_command_cleanup
+  return 0
 }
 
 run_measured_command_lifecycle() {
@@ -287,6 +310,7 @@ run_measured_command_lifecycle() {
   local adapter_failed_message=$6
   local adapter_timeout_message=$7
   local ready_status exit_code
+  local command_phase=waiting pending_signal= pending_status=
   shift 7
 
   measured_command_exit_code=0
@@ -306,51 +330,47 @@ run_measured_command_lifecycle() {
     return
   fi
 
-  run_command_background_gated "$measured_command_gate" "$@"
-  trap abort_measured_command_int INT
-  trap abort_measured_command_term TERM
-
-  if ! "$adapter_start"; then
-    echo "$prog: $adapter_failed_message; running unmeasured" >&2
-    "$adapter_stop"
-    release_measured_command
-    trap forward_int INT
-    trap forward_term TERM
-    wait_for_command
-    measured_command_exit_code=$?
+  # Linux and Darwin allow opening a FIFO read/write without a peer.
+  # Keep this handle through the write so reader loss cannot block a reopen.
+  if ! { exec 8<>"$measured_command_gate"; } 2>/dev/null; then
+    echo "$prog: gate open failed; running unmeasured" >&2
+    measured_command_cleanup
+    run_command_unmeasured "$@"
     return
   fi
 
-  measured_command_measurement_started=1
-  "$adapter_await_ready"
-  ready_status=$?
+  run_command_background_gated "$@"
+  trap 'interrupt_measured_command INT 130' INT
+  trap 'interrupt_measured_command TERM 143' TERM
+
+  ready_status=2
+  if "$adapter_start" 8>&-; then
+    "$adapter_await_ready"
+    ready_status=$?
+  fi
 
   if [ "$ready_status" -eq 2 ]; then
     echo "$prog: $adapter_failed_message; running unmeasured" >&2
-    measured_command_measurement_started=0
     "$adapter_stop"
-    release_measured_command
-    trap forward_int INT
-    trap forward_term TERM
-    wait_for_command
-    measured_command_exit_code=$?
-    return
+    measured_command_adapter_stop=
+  else
+    measured_command_measurement_started=1
+    if [ "$ready_status" -ne 0 ]; then
+      echo "$prog: $adapter_timeout_message" >&2
+    fi
+    "$adapter_before_release"
   fi
 
-  if [ "$ready_status" -ne 0 ]; then
-    echo "$prog: $adapter_timeout_message" >&2
+  release_measured_command || return
+  if [ "$measured_command_measurement_started" -eq 1 ]; then
+    "$adapter_after_release"
   fi
-
-  "$adapter_before_release"
-  release_measured_command
-  "$adapter_after_release"
-  trap forward_int INT
-  trap forward_term TERM
-
   wait_for_command
   exit_code=$?
 
-  "$adapter_stop"
+  if [ "$measured_command_measurement_started" -eq 1 ]; then
+    "$adapter_stop"
+  fi
   measured_command_exit_code=$exit_code
 }
 

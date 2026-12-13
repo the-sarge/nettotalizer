@@ -1,6 +1,6 @@
 # Measured command lifecycle implementation plan
 
-2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 1 of 3 · Accepted, implementation pending · Independent start · [Vocabulary](../../GLOSSARY.md)
+2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 1 of 3 · L1 complete · L2 ready · [Vocabulary](../../GLOSSARY.md)
 
 **Scope and history.** This plan governs delayed launch through shutdown. Retain the merged [interrupted wait correction (PR #12)](https://github.com/the-sarge/nettotalizer/pull/12) and [signal reset (PR #14)](https://github.com/the-sarge/nettotalizer/pull/14). The [development journal](../DEV-JOURNAL.md) records the abandoned job-control approach. No outstanding implementation branch or unresolved review is a prerequisite.
 
@@ -18,8 +18,8 @@ Keep callback-based adapters and the existing foreground group. The parent Bash 
 
 | Slice | Disposition and delivery | Blocked by | Temporary seam |
 |---|---|---|---|
-| L1 | New · safe release and forwarding | None | None |
-| L2 | New · protected shutdown and reaping | L1 | None |
+| L1 | Complete · safe release and forwarding | None | None |
+| L2 | Ready · protected shutdown and reaping | L1 | None |
 
 ## Implementation slices
 
@@ -86,7 +86,7 @@ The parent owns the command and its direct adapter job, using adapter stop funct
 
 ## Acceptance criteria
 
-- [ ] L1 returns the child's deliberate status in both the measured and degraded release fixtures, with a single launch and no post-release shim cancellation.
+- [x] L1 returns the child's deliberate status in both the measured and degraded release fixtures, with a single launch and no post-release shim cancellation.
 - [ ] L2 preserves the command result, drains the selected adapter, and leaves no live fixture worker in the specified shutdown cases.
 
 ## Validation gates
