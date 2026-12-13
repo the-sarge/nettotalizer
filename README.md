@@ -40,8 +40,7 @@ socket byte accounting. The macOS backend works around this with three tricks:
 
 - It stages the wrapped command in a tiny Bash shim that blocks on a FIFO,
   so the command's PID is captured before any network I/O can begin.
-- Once the sampler is attached, the wrapper opens the FIFO and the shim
-  `exec`s the real command in the same PID — no attach race.
+- The wrapper opens the FIFO before launching the shim. After waiting for sampler readiness, it sends a newline through that handle to let the shim execute the measured command in the same PID. A timeout allows the command to start with a warning.
 - Every ~ 100 ms it walks the live process tree (including descendants found
   via `pgrep -P`) and asks `nettop` for a one-shot CSV snapshot of every PID.
 

@@ -1,6 +1,6 @@
 # Measured command lifecycle implementation plan
 
-2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 1 of 3 · Accepted, implementation pending · Independent start · [Vocabulary](../../GLOSSARY.md)
+2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 1 of 3 · L1 complete · L2 ready · [Vocabulary](../../GLOSSARY.md)
 
 **Scope and history.** This plan governs delayed launch through shutdown. Retain the merged [interrupted wait correction (PR #12)](https://github.com/the-sarge/nettotalizer/pull/12) and [signal reset (PR #14)](https://github.com/the-sarge/nettotalizer/pull/14). The [development journal](../DEV-JOURNAL.md) records the abandoned job-control approach. No outstanding implementation branch or unresolved review is a prerequisite.
 
@@ -18,8 +18,8 @@ Keep callback-based adapters and the existing foreground group. The parent Bash 
 
 | Slice | Disposition and delivery | Blocked by | Temporary seam |
 |---|---|---|---|
-| L1 | New · safe release and forwarding | None | None |
-| L2 | New · protected shutdown and reaping | L1 | None |
+| L1 | Complete · safe release and forwarding | None | None |
+| L2 | Ready · protected shutdown and reaping | L1 | None |
 
 ## Implementation slices
 
@@ -56,7 +56,7 @@ The parent enters release before attempting the FIFO write. During the handoff r
 
 **TDD and budget.** Start with the after-release failure, then one deterministic fixture per uncovered disposition above. Use sourced lifecycle hooks for ordering and failure injection, and a real gated child with a readiness marker for signal and exit-code evidence. A stub alone cannot demonstrate signal delivery. Existing smoke covers the Perl fallback, process group, closed and piped stdin, timeout and adapter loss. Make the existing loss injection terminate with cleanup and a diagnostic if it cannot establish loss. No timing threshold or probability claim.
 
-**Blast radius and audit.** Adopt the owner's design above. It replaces duplicate transitions with one parent decision. The adapter callback interface and Linux privilege split stay intact. One private handle is shared briefly with the shim. Verify closure before command exec and absence from adapter jobs in the launch fixture. No extra steady-state I/O. The existing startup sweep and normal stop keep their roles. L2 separately protects interrupted shutdown. No new cleanup policy belongs in L1. No new transitional seam. Dispatch this slice, common decisions and gates, the functions from `run_command_background_gated` through `run_measured_command_lifecycle` in `nettotalizer`, the lifecycle calls and result guards in `run_macos` and `run_linux`, the adapter sites below and the cited test groups. Inspect `macos_measurement_after_release`, `macos_measurement_stop` and `linux_measurement_stop` for notification and stop ordering. The adapter launch and helper sites in `macos_measurement_start`, `linux_measurement_start`, both readiness callbacks and the `begin_interface` substitutions reached from `macos_measurement_before_release` need only descriptor isolation. Keep the synchronous BSD use of `begin_interface` independent of the gate. Retain and rework [PR #30](https://github.com/the-sarge/nettotalizer/pull/30) for [#22](https://github.com/the-sarge/nettotalizer/issues/22) using the [open findings](https://github.com/the-sarge/nettotalizer/pull/30#issuecomment-7663901540). Stop if progress after reader loss or single execution cannot be maintained on both supported systems without a new handshake, process group or dependency.
+**Blast radius and audit.** Adopt the owner's design above. It replaces duplicate transitions with one parent decision. The adapter callback interface and Linux privilege split stay intact. One private handle is shared briefly with the shim. Verify closure before command exec and absence from adapter jobs in the launch fixture. No extra steady-state I/O. The existing startup sweep and normal stop keep their roles. L2 separately protects interrupted shutdown. No new cleanup policy belongs in L1. No new transitional seam. Dispatch this slice, common decisions and gates, the functions from `run_command_background_gated` through `run_measured_command_lifecycle` in `nettotalizer`, the lifecycle calls and result guards in `run_macos` and `run_linux`, the adapter sites below and the cited test groups. Inspect `macos_measurement_after_release`, `macos_measurement_stop` and `linux_measurement_stop` for notification and stop ordering. The adapter launch and helper sites in `macos_measurement_start`, `linux_measurement_start`, both readiness callbacks and the `begin_interface` substitutions reached from `macos_measurement_before_release` need only descriptor isolation. Keep the synchronous BSD use of `begin_interface` independent of the gate. [PR #30](https://github.com/the-sarge/nettotalizer/pull/30) implements [#22](https://github.com/the-sarge/nettotalizer/issues/22). Stop if progress after reader loss or single execution cannot be maintained on both supported systems without a new handshake, process group or dependency.
 
 ### Slice 2. L2 Finish measurement shutdown after interruptions
 
@@ -93,7 +93,7 @@ The parent owns the command and its direct adapter job, using adapter stop funct
 
 ## Acceptance criteria
 
-- [ ] L1 returns the child's deliberate status in both the measured and degraded release fixtures, with a single launch and no post-release shim cancellation.
+- [x] L1 returns the child's deliberate status in both the measured and degraded release fixtures, with a single launch and no post-release shim cancellation.
 - [ ] L2 preserves the command result, drains the selected adapter, and leaves no live fixture worker in the specified shutdown cases.
 
 ## Validation gates

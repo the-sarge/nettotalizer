@@ -69,6 +69,9 @@ if [ "${NETTOTALIZER_FAKE_MKFIFO_FAIL:-0}" = 1 ]; then
   exit 1
 fi
 
+if [ "${NETTOTALIZER_FAKE_GATE_OPEN_FAIL:-0}" = 1 ]; then
+  exec ln -s "$1.missing/gate" "$1"
+fi
 PATH=/usr/bin:/bin:/usr/sbin:/sbin exec mkfifo "$@"
 EOF
 chmod +x "$tmpdir/bin/mkfifo" || fail "chmod fake mkfifo failed"
@@ -447,7 +450,7 @@ assert_measured_signal_preserves_exit_code() {
 
   # The child writes the ready file only after the wrapper has released it; the
   # poll-and-signal delay then targets the post-release forwarding path (the
-  # forward traps are installed just after release).
+  # wrapper is already forwarding during gate cleanup).
   for _ in $(seq 1 50); do
     [ -s "$ready_file" ] && break
     sleep 0.1
@@ -614,6 +617,42 @@ if find "$leak_tmpdir" -name 'nettotalizer.*' -print -quit | grep -q .; then
   fail "mkfifo fallback leaked nettotalizer temp files"
 fi
 ok "lifecycle init fallback cleans up temp files"
+
+# A same-named shell helper must not shadow the requested executable.
+ln -s /bin/sh "$tmpdir/bin/close_command_gate" || fail "create fallback command"
+POSIXLY_CORRECT=1 NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_GATE_OPEN_FAIL=1 \
+  TMPDIR="$leak_tmpdir" PATH="$tmpdir/bin:$PATH" \
+  ./nettotalizer close_command_gate -c 'echo launch; exit 34' \
+  >"$tmpdir/open.out" 2>"$tmpdir/open.err"
+assert_eq 34 "$?" "gate open fallback exit code"
+assert_eq launch "$(cat "$tmpdir/open.out")" "gate open fallback runs once"
+grep -q 'gate open failed; running unmeasured' "$tmpdir/open.err" ||
+  fail "missing gate open warning"
+if find "$leak_tmpdir" -name 'nettotalizer.*' -print -quit | grep -q .; then
+  fail "gate open fallback leaked temporary files"
+fi
+ok "gate open fallback runs once and cleans up"
+
+bash "$script_dir/release.sh" "$tmpdir/registering" registering 2>"$tmpdir/registering.err"
+assert_eq 143 "$?" "TERM during shim registration"
+if kill -0 "$(cat "$tmpdir/registering/pid")" 2>/dev/null; then
+  fail "TERM during registration left the waiting shim alive"
+fi
+ok "command release registration cancellation"
+
+for mode in ready timeout failure died writing read gone lost rejected; do
+  bash "$script_dir/release.sh" "$tmpdir/release-$mode" "$mode" 2>"$tmpdir/release.err" || {
+    cat "$tmpdir/release.err" >&2
+    fail "command release $mode"
+  }
+  case "$mode" in
+    timeout) grep -q timeout "$tmpdir/release.err" || fail "missing timeout warning" ;;
+    failure|died) grep -q 'failed; running unmeasured' "$tmpdir/release.err" || fail "missing start warning" ;;
+    rejected) grep -q 'gate write failed' "$tmpdir/release.err" || fail "missing gate write warning" ;;
+  esac
+  ok "command release $mode"
+done
+
 
 cat >"$tmpdir/bin/route" <<'EOF'
 #!/usr/bin/env sh
