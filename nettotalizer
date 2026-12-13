@@ -760,7 +760,7 @@ parse_bpftrace_totals() {
   # Last record wins independently for each direction. Return "rx tx" on
   # success, or a tagged surviving count (if any) on failure.
   awk '
-    /^NETTOTALIZER_(RX|TX)([[:blank:]]|$)/ {
+    /^NETTOTALIZER_(RX|TX)([ \t]|$)/ {
       count = (NF == 2 && $2 ~ /^[0-9]+$/) ? $2 : ""
       # Avoid octal interpretation in shell arithmetic.
       if (sub(/^0+/, "", count) && count == "") count = "0"
