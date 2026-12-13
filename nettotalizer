@@ -373,9 +373,11 @@ default_interface() {
   # route(8) tells us where ordinary internet traffic is likely to leave. VPNs
   # and split routing can make this imperfect, but it is still a useful estimate
   # when process-scoped counters are unavailable or visibly incomplete.
-  local iface
+  local iface= table
 
-  iface=$(route -n get default 2>/dev/null | awk -F': *' '/interface:/ { print $2; exit }')
+  if table=$(route -n get default 2>/dev/null); then
+    iface=$(awk -F': *' '/interface:/ { print $2; exit }' <<<"$table")
+  fi
   if [ -n "$iface" ]; then
     printf '%s\n' "$iface"
     return
@@ -384,79 +386,106 @@ default_interface() {
   # Some route(8) variants are more useful for humans than scripts. Fall back to
   # the routing table's interface column when the "route get" output did not
   # expose one in the expected form.
-  netstat -rn -f inet 2>/dev/null | awk '
+  table=$(netstat -rn -f inet 2>/dev/null) || return 1
+  awk '
     $1 == "default" || $1 == "0.0.0.0" {
       print $NF
       exit
     }
-  '
+  ' <<<"$table"
 }
 
 parse_interface_bytes() {
   local iface=$1
 
-  # Reduce netstat -ib output (on stdin) to "rx tx" for one interface, exiting
-  # nonzero when it is absent. The Ibytes/Obytes columns are found by header name
-  # but addressed from the right edge, so one rule spans the differing trailing
-  # columns of the macOS and BSD netstat dialects and survives rows that omit a
-  # leading Address column (macOS VPN/utun interfaces). This relies on data rows
-  # preserving the header's trailing-column count, which both dialects honor.
-  #
-  # An interface can appear on several rows (a <Link#...> row plus per-address-
-  # family rows). Prefer the <Link#...> row to match the historical macOS
-  # selection, falling back to the first matching row for layouts without one.
-  # These counters include all traffic on the interface, not just the wrapped
-  # command, which is why callers emit an explicit warning.
-  awk -v iface="$iface" '
-    /Ibytes/ && /Obytes/ {
-      for (i = 1; i <= NF; i++) {
-        if ($i == "Ibytes") ib = NF - i
-        if ($i == "Obytes") ob = NF - i
+  # Choose the first link row (otherwise the first match) before deciding
+  # validity. Never replace a malformed link row with per-address counters.
+  LC_ALL=C awk -v iface="$iface" '
+    function counter(value) {
+      if (value !~ /^[0-9]+$/) return "-"
+      sub(/^0+/, "", value)
+      if (!length(value)) return "0"
+      # Compare as strings before any rounding or shell arithmetic.
+      if (length(value) > 16 ||
+          (length(value) == 16 && ("x" value) > "x9007199254740991")) return "-"
+      return value
+    }
+
+    $1 == "Name" {
+      if (header++ || $2 != "Mtu" || $3 != "Network" || $4 != "Address") exit 1
+      width = NF
+      packets = ($5 == "Ipkts")
+      for (i = 5; i <= NF; i++) {
+        if ($i == "Ibytes") { ib = NF - i; ni++ }
+        if ($i == "Obytes") { ob = NF - i; no++ }
       }
-      have_header = 1
       next
     }
 
-    have_header && $1 == iface {
-      rx = $(NF - ib) + 0
-      tx = $(NF - ob) + 0
-      if ($3 ~ /^<Link#/ && !have_link) {
-        link_rx = rx; link_tx = tx; have_link = 1
-      }
-      if (!have_any) {
-        any_rx = rx; any_tx = tx; have_any = 1
+    header && $1 == iface && !link {
+      is_link = ($3 ~ /^<Link#/)
+      if (found && !is_link) next
+      found = 1
+      link = is_link
+      # The only supported short row omits Address before Ipkts (utun).
+      aligned = (NF == width && $4 !~ /^[0-9]+$/) ||
+                (NF == width - 1 && link && packets && $4 ~ /^[0-9]+$/)
+      if (aligned && ni == 1 && no == 1) {
+        rx = counter($(NF - ib))
+        tx = counter($(NF - ob))
       }
     }
 
     END {
-      if (have_link)     printf "%d %d\n", link_rx, link_tx
-      else if (have_any) printf "%d %d\n", any_rx, any_tx
-      else exit 1
+      if (header != 1 || ni != 1 || no != 1 || !aligned) exit 1
+      printf "%s %s\n", rx, tx
+      # Keep a single valid counter for a closing diagnostic.
+      if (rx == "-" && tx == "-") exit 1
     }
   '
 }
 
-clamped_delta() {
-  # after - before, floored at zero. Interface counters can reset or wrap across
-  # the measurement window, so a negative delta is reported as no traffic rather
-  # than a misleading huge number.
-  local before=$1 after=$2 delta
-  delta=$((after - before))
-  [ "$delta" -lt 0 ] && delta=0
-  printf '%d\n' "$delta"
+read_interface() {
+  local table
+  if [ "$iface_platform" = bsd ]; then
+    table=$(netstat -ibn -I "$iface" 2>/dev/null) || return 1
+  else
+    table=$(netstat -ibn 2>/dev/null) || return 1
+  fi
+  parse_interface_bytes "$iface" <<<"$table"
 }
 
-interface_bytes() {
-  # macOS reader: netstat -ibn lists every interface; the parser selects ours.
-  # Returns "0 0" when the interface is absent so the fallback baseline stays
-  # well-defined.
-  netstat -ibn | parse_interface_bytes "$1" || printf '0 0\n'
+# Window state belongs to the invoking runner, shared with its callbacks.
+begin_interface() {
+  local before
+  iface_platform=$1
+  iface_rx_before=
+  iface_tx_before=
+  iface=$(default_interface)
+  [ -n "$iface" ] || return 1
+  before=$(read_interface) || return 1
+  read -r iface_rx_before iface_tx_before <<<"$before"
+  if [ "$iface_rx_before" = - ] || [ "$iface_tx_before" = - ]; then
+    iface_rx_before=
+    iface_tx_before=
+    return 1
+  fi
 }
 
-bsd_interface_bytes() {
-  # BSD reader: the same counters via the per-interface display. Empty output
-  # signals "not found", which the caller treats as unmeasured.
-  netstat -ibn -I "$1" 2>/dev/null | parse_interface_bytes "$1"
+finish_interface() {
+  local after rx_after tx_after
+  iface_rx_delta=
+  iface_tx_delta=
+  [ -n "$iface_rx_before" ] && [ -n "$iface_tx_before" ] || return 1
+  after=$(read_interface) || return 1
+  read -r rx_after tx_after <<<"$after"
+  if [ "$rx_after" != - ] && [ "$rx_after" -ge "$iface_rx_before" ]; then
+    iface_rx_delta=$((rx_after - iface_rx_before))
+  fi
+  if [ "$tx_after" != - ] && [ "$tx_after" -ge "$iface_tx_before" ]; then
+    iface_tx_delta=$((tx_after - iface_tx_before))
+  fi
+  [ -n "$iface_rx_delta" ] && [ -n "$iface_tx_delta" ]
 }
 
 macos_measurement_start() {
@@ -529,20 +558,7 @@ macos_measurement_before_release() {
   # Capture the fallback baseline after the sampler is ready, immediately before
   # the real command is released. This excludes unrelated traffic that happened
   # while the command was still gated.
-  iface=
-  iface_before=
-  iface_rx_before=0
-  iface_tx_before=0
-
-  iface=$(default_interface)
-  if [ -n "$iface" ]; then
-    iface_before=$(interface_bytes "$iface")
-    if [ -n "$iface_before" ]; then
-      read -r iface_rx_before iface_tx_before <<<"$iface_before"
-    else
-      iface=
-    fi
-  fi
+  begin_interface macos || true
 }
 
 macos_measurement_after_release() {
@@ -640,8 +656,7 @@ run_macos() {
   fi
 
   local nt_out sampler_status sampler_released sampler_pid cmd_pid exit_code samples rx_tx rx tx
-  local iface iface_before iface_after iface_rx_before iface_tx_before
-  local iface_rx_after iface_tx_after iface_rx_delta iface_tx_delta fallback_used
+  local iface iface_platform iface_rx_before iface_tx_before iface_rx_delta iface_tx_delta
   local measured_command_gate measured_command_exit_code
   local measured_command_measurement_started measured_command_adapter_stop
 
@@ -700,23 +715,10 @@ run_macos() {
   #
   # When this triggers, print an explicit warning because the value is no longer
   # scoped only to the process tree and includes link-layer bytes.
-  fallback_used=0
-  if [ -n "${iface:-}" ]; then
-    iface_after=$(interface_bytes "$iface")
-    read -r iface_rx_after iface_tx_after <<<"$iface_after"
-
-    iface_rx_delta=$(clamped_delta "${iface_rx_before:-0}" "$iface_rx_after")
-    iface_tx_delta=$(clamped_delta "${iface_tx_before:-0}" "$iface_tx_after")
-
-    if should_use_interface_fallback "${rx:-0}" "$iface_rx_delta"; then
-      rx=$iface_rx_delta
-      tx=$iface_tx_delta
-      fallback_used=1
-    fi
-  fi
-
-  if [ "$fallback_used" -eq 1 ]; then
-    echo "$prog: process samples undercounted received bytes; using $iface interface delta" >&2
+  if finish_interface && should_use_interface_fallback "${rx:-0}" "$iface_rx_delta"; then
+    rx=$iface_rx_delta
+    tx=$iface_tx_delta
+    echo "$prog: process samples may undercount received bytes; using $iface interface delta estimate that can include unrelated traffic" >&2
   elif [ "${samples:-0}" -eq 0 ]; then
     echo "$prog: no samples captured (process tree finished between nettop polls)" >&2
   fi
@@ -899,38 +901,30 @@ run_bsd() {
     exec "$@"
   fi
 
-  local iface iface_before iface_after rx_before tx_before rx_after tx_after
-  local rx tx exit_code
+  local iface iface_platform iface_rx_before iface_tx_before iface_rx_delta iface_tx_delta
+  local exit_code
 
-  iface=$(default_interface)
-  if [ -z "$iface" ]; then
-    echo "$prog: default route interface not found; running unmeasured" >&2
+  if ! begin_interface bsd; then
+    if [ -z "$iface" ]; then
+      echo "$prog: default route interface not found; running unmeasured" >&2
+    else
+      echo "$prog: could not read $iface byte counters; running unmeasured" >&2
+    fi
     exec "$@"
   fi
-
-  iface_before=$(bsd_interface_bytes "$iface")
-  if [ -z "$iface_before" ]; then
-    echo "$prog: could not read $iface byte counters; running unmeasured" >&2
-    exec "$@"
-  fi
-  read -r rx_before tx_before <<<"$iface_before"
 
   "$@"
   exit_code=$?
 
-  iface_after=$(bsd_interface_bytes "$iface")
-  if [ -z "$iface_after" ]; then
-    echo "$prog: could not read $iface byte counters after command" >&2
-    print_summary 0 0
+  if ! finish_interface; then
+    echo "$prog: incomplete $iface interface delta estimate; may include unrelated traffic" >&2
+    [ -z "$iface_rx_delta" ] || echo "$prog: $iface received $iface_rx_delta bytes" >&2
+    [ -z "$iface_tx_delta" ] || echo "$prog: $iface sent $iface_tx_delta bytes" >&2
     exit "$exit_code"
   fi
-  read -r rx_after tx_after <<<"$iface_after"
-
-  rx=$(clamped_delta "$rx_before" "$rx_after")
-  tx=$(clamped_delta "$tx_before" "$tx_after")
 
   echo "$prog: BSD backend uses $iface interface delta estimate; includes unrelated traffic" >&2
-  print_summary "$rx" "$tx"
+  print_summary "$iface_rx_delta" "$iface_tx_delta"
   exit "$exit_code"
 }
 

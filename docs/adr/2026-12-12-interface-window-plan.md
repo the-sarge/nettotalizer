@@ -1,6 +1,6 @@
 # Interface measurement implementation plan
 
-2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 2 of 3 · Accepted, implementation pending · W1 independent · W2 also needs [L2](2026-12-12-command-lifecycle-plan.md) · [Vocabulary](../../GLOSSARY.md)
+2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 2 of 3 · W1 complete · W2 needs [L2](2026-12-12-command-lifecycle-plan.md) · [Vocabulary](../../GLOSSARY.md)
 
 **Scope and history.** Start from the merged [shared reader (PR #8)](https://github.com/the-sarge/nettotalizer/pull/8) and [fallback decision (PR #10)](https://github.com/the-sarge/nettotalizer/pull/10). Keep the single header-based parser. The separate parsers proposed in [closed PR #3](https://github.com/the-sarge/nettotalizer/pull/3) are superseded. No outstanding implementation diff or unresolved review is required.
 
@@ -70,7 +70,7 @@ On macOS, unavailable interface evidence leaves the process-scoped count and exi
 
 ## Acceptance criteria
 
-- [ ] W1's valid, missing and reset fixtures distinguish a measured zero from unavailable evidence. No invalid fixture replaces a process count or prints a normally formatted BSD total.
+- [x] W1's valid, missing and reset fixtures distinguish a measured zero from unavailable evidence. No invalid fixture replaces a process count or prints a normally formatted BSD total.
 - [ ] W2's simulated cleanup traffic cannot trigger fallback. The in-window control still can. Neither path changes the child status.
 
 ## Validation gates
