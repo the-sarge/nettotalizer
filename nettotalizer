@@ -757,14 +757,24 @@ linux_measurement_stop() {
 }
 
 parse_bpftrace_totals() {
-  # Reduce bpftrace's END output (on stdin) to "rx tx". Use the last printed
-  # values in case bpftrace emits multiple lines around shutdown. Missing values
-  # intentionally collapse to 0 so a measurement failure does not change the
-  # wrapped command's exit status.
+  # Last record wins independently for each direction. Return "rx tx" on
+  # success, or a tagged surviving count (if any) on failure.
   awk '
-    /^NETTOTALIZER_RX / { rx = $2 }
-    /^NETTOTALIZER_TX / { tx = $2 }
-    END { printf "%d %d\n", rx + 0, tx + 0 }
+    /^NETTOTALIZER_(RX|TX)([[:blank:]]|$)/ {
+      count = (NF == 2 && $2 ~ /^[0-9]+$/) ? $2 : ""
+      # Avoid octal interpretation in shell arithmetic.
+      if (sub(/^0+/, "", count) && count == "") count = "0"
+      if ($1 == "NETTOTALIZER_RX") rx = count
+      else tx = count
+    }
+    END {
+      if (rx == "" || tx == "") {
+        if (rx != "") print "RX", rx
+        if (tx != "") print "TX", tx
+        exit 1
+      }
+      print rx, tx
+    }
   '
 }
 
@@ -774,7 +784,7 @@ run_linux() {
     exec "$@"
   fi
 
-  local bt_out bt_pid cmd_pid exit_code rx tx sudo_cmd
+  local bt_out bt_pid cmd_pid exit_code totals rx tx sudo_cmd
   local measured_command_gate measured_command_exit_code
   local measured_command_measurement_started measured_command_adapter_stop
 
@@ -887,9 +897,16 @@ END
     exit "$exit_code"
   fi
 
-  read -r rx tx <<<"$(parse_bpftrace_totals <"$bt_out")"
-
-  print_summary "${rx:-0}" "${tx:-0}"
+  if totals=$(parse_bpftrace_totals <"$bt_out"); then
+    read -r rx tx <<<"$totals"
+    print_summary "$rx" "$tx"
+  else
+    case "$totals" in
+      "RX "*) echo "$prog: bpftrace TX unavailable, received ${totals#RX } bytes" >&2 ;;
+      "TX "*) echo "$prog: bpftrace RX unavailable, sent ${totals#TX } bytes" >&2 ;;
+      *) echo "$prog: bpftrace measurement failed" >&2 ;;
+    esac
+  fi
   exit "$exit_code"
 }
 

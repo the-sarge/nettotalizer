@@ -220,7 +220,7 @@ assert_eq "1.00GB"  "$(format_bytes 1073741824)" "format_bytes: GB boundary"
 ok "format_bytes"
 
 # ---------------------------------------------------------------------------
-# parse_bpftrace_totals: bpftrace END output -> "rx tx"
+# parse_bpftrace_totals: bpftrace END output -> "rx tx" or surviving direction on failure
 # ---------------------------------------------------------------------------
 out=$(printf 'NETTOTALIZER_READY\nNETTOTALIZER_RX 2048\nNETTOTALIZER_TX 512\n' | parse_bpftrace_totals)
 assert_eq "2048 512" "$out" "bpftrace totals: basic rx/tx"
@@ -229,7 +229,20 @@ out=$(printf 'NETTOTALIZER_RX 10\nNETTOTALIZER_RX 2048\nNETTOTALIZER_TX 1\nNETTO
 assert_eq "2048 512" "$out" "bpftrace totals: last value wins"
 
 out=$(printf 'NETTOTALIZER_READY\n' | parse_bpftrace_totals)
-assert_eq "0 0" "$out" "bpftrace totals: missing values are zero"
+assert_eq 1 "$?" "bpftrace totals: readiness alone is not a measurement"
+assert_eq "" "$out" "bpftrace totals: no surviving direction"
+
+out=$(printf 'NETTOTALIZER_RX 0\nNETTOTALIZER_TX 0\n' | parse_bpftrace_totals)
+assert_eq 0 "$?" "bpftrace totals: explicit zeroes are usable"
+assert_eq "0 0" "$out" "bpftrace totals: measured zeroes"
+
+out=$(printf 'NETTOTALIZER_RX 1536\n' | parse_bpftrace_totals)
+assert_eq 1 "$?" "bpftrace totals: missing TX"
+assert_eq "RX 1536" "$out" "bpftrace totals: preserve known RX"
+
+out=$(printf 'NETTOTALIZER_RX 10\nNETTOTALIZER_TX 512\nNETTOTALIZER_RX 20bad\n' | parse_bpftrace_totals)
+assert_eq 1 "$?" "bpftrace totals: malformed final RX invalidates earlier value"
+assert_eq "TX 512" "$out" "bpftrace totals: preserve known TX"
 ok "parse_bpftrace_totals"
 
 # ---------------------------------------------------------------------------
