@@ -255,17 +255,34 @@ out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.123,100,200,' ',bytes_in,bytes_
 assert_eq "2 150 250" "$out" "nettop samples: dedupes exec rename, keeps max"
 
 out=$(printf '%s\n' ',bytes_in,bytes_out,' | parse_nettop_samples)
+assert_eq 0 "$?" "nettop samples: valid header alone is undamaged"
 assert_eq "0 0 0" "$out" "nettop samples: header-only reports zero samples"
 
 # A zero-byte data row is still a sample: samples=1 must differ from samples=0,
-# because run_macos warns only when nothing was sampled at all.
+# because run_macos distinguishes an empty capture from measured zero.
 out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.123,0,0,' | parse_nettop_samples)
+assert_eq 0 "$?" "nettop samples: measured zero is undamaged"
 assert_eq "1 0 0" "$out" "nettop samples: zero-byte row still counts as sampled"
 
 # Columns are discovered by header name, not position: a swapped header still maps
 # rx/tx correctly.
 out=$(printf '%s\n' ',bytes_out,bytes_in,' 'curl.456,400,300,' | parse_nettop_samples)
 assert_eq "1 300 400" "$out" "nettop samples: maps columns by header, not position"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,' 'curl.456,300,' | parse_nettop_samples)
+assert_eq 1 "$?" "nettop samples: missing TX signals damage"
+assert_eq "0 0 0 300 -" "$out" "nettop samples: RX alone is diagnostic only"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.42,700,-' 'curl.42,200,?' 'curl.42,,0' | parse_nettop_samples)
+assert_eq 1 "$?" "nettop samples: disjoint observations remain damaged"
+assert_eq "0 0 0 700 0" "$out" "nettop samples: separate directional maxima across exec"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,bytes_out,' | parse_nettop_samples)
+assert_eq 1 "$?" "nettop samples: duplicate header alone signals damage"
+assert_eq "0 0 0 - -" "$out" "nettop samples: malformed header has no evidence"
+
+out=$(printf '%s\n' ',bytes_in,bytes_out,' ',bytes_in,bad,' 'curl.42,30,60,' | parse_nettop_samples)
+assert_eq "0 0 0 - -" "$out" "nettop samples: malformed repeated header clears columns"
 ok "parse_nettop_samples"
 
 # ---------------------------------------------------------------------------

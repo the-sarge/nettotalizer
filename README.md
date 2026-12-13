@@ -139,6 +139,8 @@ sent 831B
 
 On Linux, scripts that read stderr should allow for a missing summary. If either final `bpftrace` count is missing or malformed, `nettotalizer` prints a warning instead of the three lines above. The warning includes any surviving count in bytes. Explicit zeroes still produce a normal summary.
 
+On macOS, damaged `nettop` output can also leave a script without a summary. Unless an interface estimate is selected, `nettotalizer` warns and summarizes only rows with both counters. If none are complete, it reports any separately observed directions in the warning and omits the summary. Without an estimate, a capture with no rows and no damage still produces a warning and a zero summary.
+
 If you want to combine `nettotalizer` with `time`, you should wrap `nettotalizer` with `time`, and not the other way around:
 
 ```sh
@@ -219,7 +221,7 @@ On **macOS**, the backend is polling-based:
   fallback often catches these cases, at the cost of including unrelated
   system traffic in the estimate.
 
-On macOS, the fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. The closing read still includes sampler cleanup. If either reading is unavailable or a counter decreases, the process-scoped result stands.
+On macOS, only complete samples count toward the receive threshold for fallback. With no complete samples, the comparison uses zero. A selected fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. The closing read still includes sampler cleanup. If either reading is unavailable or a counter decreases, the process-scoped result stands.
 
 On **Linux**, the `bpftrace` backend depends on kernel probes. It does not
 cover raw sockets, `AF_PACKET`, or other nonstandard network paths. It also
