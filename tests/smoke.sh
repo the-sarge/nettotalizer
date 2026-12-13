@@ -440,7 +440,7 @@ assert_measured_signal_preserves_exit_code() {
     NETTOTALIZER_FAKE_NETTOP_MODE=ready \
     PATH="$tmpdir/bin:$PATH" \
     perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV; die "exec failed: $!\n"' \
-      ./nettotalizer sh -c 'printf r >"$1"; trap "exit $2" '"$signal"'; while :; do sleep 0.1; done' sh "$ready_file" "$expected" \
+      ./nettotalizer sh -c 'trap "exit $2" '"$signal"'; printf r >"$1"; while :; do sleep 0.1; done' sh "$ready_file" "$expected" \
     >"$tmpdir/measured-$signal.out" 2>"$tmpdir/measured-$signal.err" &
   wrapper_pid=$!
 
