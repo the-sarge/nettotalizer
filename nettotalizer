@@ -600,23 +600,65 @@ parse_nettop_samples() {
   #     shim execs into the real command and the displayed name changes.
   #   * Counters are cumulative per process, so the largest observed rx/tx value
   #     for each PID is that PID's best final total.
-  #   * samples counts data rows. A zero sample count differs from a sampled
-  #     process with true 0B traffic, so the caller warns only in the former case.
+  #   * Only complete rows count as samples. Damage returns nonzero. With
+  #     damage alone append diagnostic RX and TX ("-" for unknown).
   awk -F',' '
-    /bytes_in|bytes_out/ {
-      for (i = 1; i <= NF; i++) {
-        if ($i == "bytes_in") in_col = i
-        if ($i == "bytes_out") out_col = i
+    # Warnings report individual bytes. Keep the decimal digits even beyond
+    # the range where awk can represent consecutive integers.
+    function remember(values, key, digits,    previous) {
+      sub(/^0+/, "", digits)
+      if (digits == "") digits = "0"
+      previous = values[key]
+      if (length(digits) > length(previous) ||
+          (length(digits) == length(previous) && "x" digits > "x" previous))
+        values[key] = digits
+    }
+
+    function diagnostic(values,    key, sum, i, j, carry, result) {
+      for (key in values) {
+        i = length(sum)
+        j = length(values[key])
+        result = ""
+        while (i || j || carry) {
+          if (i) carry += substr(sum, i--, 1)
+          if (j) carry += substr(values[key], j--, 1)
+          result = (carry % 10) result
+          carry = int(carry / 10)
+        }
+        sum = result
       }
+      return sum == "" ? "-" : sum
+    }
+
+    /^[[:space:]]*$/ { next }
+
+    $1 == "" {
+      in_count = out_count = 0
+      for (i = 2; i <= NF; i++) {
+        if ($i == "bytes_in") { in_col = i; in_count++ }
+        if ($i == "bytes_out") { out_col = i; out_count++ }
+      }
+      header_ok = (in_count == 1 && out_count == 1)
+      if (!header_ok) damaged = 1
       next
     }
 
-    in_col && out_col && $1 != "" {
-      samples++
+    !header_ok { damaged = 1; next }
+
+    {
       key = $1
       if (match(key, /\.[0-9]+$/)) {
         key = substr(key, RSTART + 1)
       }
+      have_rx = $in_col ~ /^[0-9]+$/
+      have_tx = $out_col ~ /^[0-9]+$/
+      if (!have_rx || !have_tx) {
+        damaged = 1
+        if (have_rx) remember(partial_rx, key, $in_col)
+        if (have_tx) remember(partial_tx, key, $out_col)
+        next
+      }
+      samples++
       seen[key] = 1
       rx = $in_col + 0
       tx = $out_col + 0
@@ -630,7 +672,12 @@ parse_nettop_samples() {
         total_rx += max_rx[key]
         total_tx += max_tx[key]
       }
-      printf "%d %d %d\n", samples + 0, total_rx + 0, total_tx + 0
+      printf "%d %.0f %.0f", samples + 0, total_rx + 0, total_tx + 0
+      if (damaged && !samples) {
+        printf " %s %s", diagnostic(partial_rx), diagnostic(partial_tx)
+      }
+      print ""
+      if (damaged) exit 1
     }
   '
 }
@@ -702,10 +749,10 @@ run_macos() {
     exit "$exit_code"
   fi
 
-  # Reduce the accumulated CSV snapshots to "samples rx tx".
+  local sample_status known_rx known_tx warning
   rx_tx=$(parse_nettop_samples <"$nt_out")
-
-  read -r samples rx tx <<<"$rx_tx"
+  sample_status=$?
+  read -r samples rx tx known_rx known_tx <<<"$rx_tx"
 
   # Fallback estimate:
   #
@@ -720,6 +767,14 @@ run_macos() {
     rx=$iface_rx_delta
     tx=$iface_tx_delta
     echo "$prog: process samples may undercount received bytes; using $iface interface delta estimate that can include unrelated traffic" >&2
+  elif [ "$sample_status" -ne 0 ] && [ "${samples:-0}" -eq 0 ]; then
+    warning="$prog: nettop measurement unavailable"
+    [ "${known_rx:--}" = - ] || warning="$warning, received $known_rx bytes"
+    [ "${known_tx:--}" = - ] || warning="$warning, sent $known_tx bytes"
+    echo "$warning" >&2
+    exit "$exit_code"
+  elif [ "$sample_status" -ne 0 ]; then
+    echo "$prog: incomplete nettop coverage, using complete samples only" >&2
   elif [ "${samples:-0}" -eq 0 ]; then
     echo "$prog: no samples captured (process tree finished between nettop polls)" >&2
   fi

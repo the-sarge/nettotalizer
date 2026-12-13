@@ -322,7 +322,8 @@ case "${NETTOTALIZER_FAKE_NETTOP_MODE:-ready}" in
     printf 'bash.%s,0,0,\n' "$$"
     ;;
   observed)
-    printf ',bytes_in,bytes_out,\ncommand.42,123,45,\n'
+    printf ',bytes_in,bytes_out,\n'
+    printf '%s\n' "${NETTOTALIZER_ROWS:-command.42,123,45,}"
     if [ -e "$NETTOTALIZER_SAMPLE.ready" ]; then
       : >"$NETTOTALIZER_SAMPLE"
     else
@@ -764,6 +765,34 @@ for reading in missing zero reset malformed failed; do
     ok "$os $reading interface reading"
   done
 done
+
+err="$tmpdir/result.err"
+check_macos_samples() {
+  NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_NETTOP_MODE=observed \
+    NETTOTALIZER_SAMPLE="$tmpdir/$1" NETTOTALIZER_ROWS="$2" reading="$3" \
+    PATH="$tmpdir/bin:$PATH" iface_platform=client_mode ./nettotalizer read_interface \
+    >"$tmpdir/result.out" 2>"$err"
+  assert_eq 19 "$?" "macOS $1 status"
+  assert_eq client_mode "$(cat "$tmpdir/result.out")" "macOS $1 stdout"
+}
+
+check_macos_samples damaged 'command.42,100000,' missing
+assert_eq 'nettotalizer: nettop measurement unavailable, received 100000 bytes' \
+  "$(cat "$err")" "macOS damaged samples give only directional evidence"
+
+check_macos_samples mixed 'command.42,123,45,
+child.43,999bad,50,' missing
+assert_eq 'nettotalizer: incomplete nettop coverage, using complete samples only
+total 168B
+received 123B
+sent 45B' "$(cat "$err")" "macOS mixed samples warn before complete counts"
+
+check_macos_samples estimate 'command.42,100000,' zero
+assert_eq 'nettotalizer: process samples may undercount received bytes; using em0 interface delta estimate that can include unrelated traffic
+total 132.0KB
+received 128.0KB
+sent 4.0KB' "$(cat "$err")" "macOS estimate takes precedence over damaged samples"
+ok "macOS distinguishes damaged and mixed samples and selects an eligible estimate"
 
 cat >"$tmpdir/bin/netstat" <<EOF
 #!/usr/bin/env sh
