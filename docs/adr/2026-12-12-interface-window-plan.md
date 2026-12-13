@@ -1,6 +1,6 @@
 # Interface measurement implementation plan
 
-2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 2 of 3 · W1 complete · W2 ready · [Vocabulary](../../GLOSSARY.md)
+2026-12-12 · [NT26](2026-12-12-architecture-deepening-program.md) · Track 2 of 3 · W1 and W2 complete · [Vocabulary](../../GLOSSARY.md)
 
 **Scope and history.** Start from the merged [shared reader (PR #8)](https://github.com/the-sarge/nettotalizer/pull/8) and [fallback decision (PR #10)](https://github.com/the-sarge/nettotalizer/pull/10). Keep the single header-based parser. The separate parsers proposed in [closed PR #3](https://github.com/the-sarge/nettotalizer/pull/3) are superseded. No outstanding implementation diff or unresolved review is required.
 
@@ -14,8 +14,8 @@ Verified 2026-12-12. `nettotalizer:372–460` resolves the default interface, lo
 
 | Slice | Disposition and delivery | Blocked by | Temporary seam |
 |---|---|---|---|
-| W1 | New · usable measurements through both callers | None | None |
-| W2 | Ready · close at command exit on macOS | W1 and L2 | None |
+| W1 | Complete · usable measurements through both callers | None | None |
+| W2 | Complete · close at command exit on macOS | W1 and L2 | None |
 
 Keep the estimate explicitly qualified. A working interface can include unrelated host traffic. Preserve the existing receive thresholds in `nettotalizer:621–634` and select both directions from the same source. Keep the selected interface name even if the default route changes. A matching name cannot establish physical continuity. Detect observable decreases, without attempting to infer hidden resets.
 
@@ -71,7 +71,7 @@ On macOS, unavailable interface evidence leaves the process-scoped count and exi
 ## Acceptance criteria
 
 - [x] W1's valid, missing and reset fixtures distinguish a measured zero from unavailable evidence. No invalid fixture replaces a process count or prints a normally formatted BSD total.
-- [ ] W2's simulated cleanup traffic cannot trigger fallback. The in-window control still can. Neither path changes the child status.
+- [x] W2's simulated cleanup traffic cannot trigger fallback. The in-window control still can. Neither path changes the child status.
 
 ## Validation gates
 

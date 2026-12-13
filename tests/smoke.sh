@@ -757,6 +757,12 @@ if [ ! -e "$NETTOTALIZER_SAMPLE.start" ]; then
 else
   rx=131072 tx=6096
   case "$reading" in
+    cleanup|command)
+      echo close >>"$NETTOTALIZER_SAMPLE.events"
+      if [ ! -e "$NETTOTALIZER_SAMPLE.traffic" ]; then
+        rx=0 tx=2000
+      fi
+      ;;
     reset) tx=100 ;;
     malformed) rx=- ;;
   esac
@@ -777,10 +783,71 @@ if [ "$NETTOTALIZER_FAKE_UNAME" = Darwin ]; then
     sleep 0.01
   done
 fi
+case "$reading" in
+  cleanup|command)
+    [ "$reading" = command ] && : >"$NETTOTALIZER_SAMPLE.traffic"
+    echo command >>"$NETTOTALIZER_SAMPLE.events"
+    ;;
+esac
 printf '%s' "$iface_platform"
 exit 19
 EOF
 chmod +x "$tmpdir/bin/read_interface" || fail "chmod measured command failed"
+
+# Inject the same interface traffic either in the command or at sampler TERM.
+for timing in cleanup command; do
+  sample="$tmpdir/window-$timing"
+  NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_NETTOP_MODE=observed \
+    NETTOTALIZER_SAMPLE="$sample" reading="$timing" PATH="$tmpdir/bin:$PATH" \
+    iface_platform=client_mode bash -c '
+      kill() {
+        if [ "$1" = -TERM ] && [ "$2" = "${sampler_pid:-}" ]; then
+          echo cleanup >>"$NETTOTALIZER_SAMPLE.events"
+          : >"$NETTOTALIZER_SAMPLE.traffic"
+        fi
+        builtin kill "$@"
+      }
+      awk() {
+        [ "$1" = -F, ] && echo reduce >>"$NETTOTALIZER_SAMPLE.events"
+        command awk "$@"
+      }
+      export -f kill awk
+      exec ./nettotalizer read_interface
+    ' >"$sample.out" 2>"$sample.err"
+  assert_eq 19 "$?" "macOS $timing traffic status"
+  assert_eq 'command
+close
+cleanup
+reduce' "$(cat "$sample.events")" "macOS $timing traffic order"
+  if [ "$timing" = cleanup ]; then
+    assert_eq 'total 168B
+received 123B
+sent 45B' "$(cat "$sample.err")" "macOS ignores cleanup traffic"
+  else
+    grep -q 'interface delta estimate' "$sample.err" || fail "missing in-window warning"
+    assert_eq 'total 132.0KB
+received 128.0KB
+sent 4.0KB' "$(tail -n 3 "$sample.err")" "macOS counts in-window traffic"
+  fi
+  ok "macOS $timing traffic"
+done
+
+# Reject release after the baseline succeeds. No command ran to measure.
+sample="$tmpdir/window-abort"
+NETTOTALIZER_FAKE_UNAME=Darwin NETTOTALIZER_FAKE_NETTOP_MODE=observed \
+  NETTOTALIZER_SAMPLE="$sample" reading=cleanup PATH="$tmpdir/bin:$PATH" \
+  bash -c '
+    printf() {
+      [ "$1" = "\n" ] && return 1
+      builtin printf "$@"
+    }
+    export -f printf
+    exec ./nettotalizer touch "$NETTOTALIZER_SAMPLE.ran"
+  ' 2>"$sample.err"
+grep -q 'command gate write failed' "$sample.err" || fail "release was not rejected"
+[ -e "$sample.start" ] && [ ! -e "$sample.ran" ] && [ ! -e "$sample.events" ] ||
+  fail "macOS abort should take only the baseline"
+ok "macOS abort skips closing read"
 
 for reading in missing zero reset malformed failed; do
   for os in Darwin FreeBSD; do
