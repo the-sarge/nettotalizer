@@ -603,9 +603,31 @@ parse_nettop_samples() {
   #   * Only complete rows count as samples. Damage returns nonzero. With
   #     damage alone append diagnostic RX and TX ("-" for unknown).
   awk -F',' '
-    function diagnostic(values,    key, sum) {
-      for (key in values) sum += values[key]
-      return sum == "" ? "-" : sprintf("%.0f", sum)
+    # Warnings report individual bytes. Keep the decimal digits even beyond
+    # the range where awk can represent consecutive integers.
+    function remember(values, key, digits,    previous) {
+      sub(/^0+/, "", digits)
+      if (digits == "") digits = "0"
+      previous = values[key]
+      if (length(digits) > length(previous) ||
+          (length(digits) == length(previous) && "x" digits > "x" previous))
+        values[key] = digits
+    }
+
+    function diagnostic(values,    key, sum, i, j, carry, result) {
+      for (key in values) {
+        i = length(sum)
+        j = length(values[key])
+        result = ""
+        while (i || j || carry) {
+          if (i) carry += substr(sum, i--, 1)
+          if (j) carry += substr(values[key], j--, 1)
+          result = (carry % 10) result
+          carry = int(carry / 10)
+        }
+        sum = result
+      }
+      return sum == "" ? "-" : sum
     }
 
     /^[[:space:]]*$/ { next }
@@ -632,8 +654,8 @@ parse_nettop_samples() {
       have_tx = $out_col ~ /^[0-9]+$/
       if (!have_rx || !have_tx) {
         damaged = 1
-        if (have_rx && $in_col + 0 >= partial_rx[key]) partial_rx[key] = $in_col + 0
-        if (have_tx && $out_col + 0 >= partial_tx[key]) partial_tx[key] = $out_col + 0
+        if (have_rx) remember(partial_rx, key, $in_col)
+        if (have_tx) remember(partial_tx, key, $out_col)
         next
       }
       samples++

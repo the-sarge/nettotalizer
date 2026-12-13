@@ -246,7 +246,7 @@ assert_eq "TX 512" "$out" "bpftrace totals: preserve known TX"
 ok "parse_bpftrace_totals"
 
 # ---------------------------------------------------------------------------
-# parse_nettop_samples: accumulated nettop CSV snapshots -> "samples rx tx"
+# parse_nettop_samples: accumulated nettop CSV snapshots -> "samples rx tx [known_rx known_tx]"
 # ---------------------------------------------------------------------------
 out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.123,100,200,' 'curl.456,300,400,' | parse_nettop_samples)
 assert_eq "2 400 600" "$out" "nettop samples: sums distinct PIDs"
@@ -273,9 +273,9 @@ out=$(printf '%s\n' ',bytes_in,bytes_out,' 'curl.456,300,' | parse_nettop_sample
 assert_eq 1 "$?" "nettop samples: missing TX signals damage"
 assert_eq "0 0 0 300 -" "$out" "nettop samples: RX alone is diagnostic only"
 
-out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.42,700,-' 'curl.42,200,?' 'curl.42,,0' | parse_nettop_samples)
+out=$(printf '%s\n' ',bytes_in,bytes_out,' 'bash.42,9007199254740993,-' 'curl.42,200,?' 'curl.42,,0' 'sh.43,2,-' | parse_nettop_samples)
 assert_eq 1 "$?" "nettop samples: disjoint observations remain damaged"
-assert_eq "0 0 0 700 0" "$out" "nettop samples: separate directional maxima across exec"
+assert_eq "0 0 0 9007199254740995 0" "$out" "nettop samples: separate directional maxima across exec"
 
 out=$(printf '%s\n' ',bytes_in,bytes_out,bytes_out,' | parse_nettop_samples)
 assert_eq 1 "$?" "nettop samples: duplicate header alone signals damage"
