@@ -126,7 +126,7 @@ to the interface delta and prints a warning. The fallback is useful for fast
 downloaders like Homebrew that spawn short-lived helpers, but it is an
 estimate that can include unrelated system traffic.
 
-On **Linux**, `nettotalizer` starts `bpftrace` before releasing the measured command. It waits for the tracer's readiness signal. If the wait times out, the command starts with a warning that measurement may undercount. If the tracer exits during the wait, `nettotalizer` warns and runs the command unmeasured.
+On **Linux**, `nettotalizer` starts `bpftrace` before releasing the measured command. It waits for the tracer's readiness signal. If the wait times out, the command starts with a warning that measurement may undercount. If `nettotalizer` detects that the tracer has exited before it sees the readiness signal, it warns and runs the command unmeasured.
 
 `bpftrace` uses `kretprobes` on `tcp_sendmsg`, `tcp_recvmsg`, `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg`, and `udpv6_recvmsg` to count bytes sent and received. The `sched_process_fork` tracepoint tracks descendants forked after tracing starts. Only the tracer needs elevated privileges. The command runs as the invoking user.
 
@@ -185,11 +185,9 @@ The local smoke tests include the unit tests. They require `perl` for signal han
 tests/smoke.sh
 ```
 
-All three integration tests make HTTPS requests to `example.com` and require network access.
-
 ### Linux in Docker
 
-This test runs a privileged Docker container with the host PID namespace so `bpftrace` can observe the command and its descendants. The script installs packages inside the container and mounts `tracefs` there if needed. For a manual Docker run, use `--privileged` and `--pid=host` and make sure `tracefs` is mounted at `/sys/kernel/tracing`.
+Docker needs network access to download packages and make HTTPS requests to `example.com`. The test runs a privileged container with the host PID namespace so `bpftrace` can observe the command and its descendants. The script installs packages inside the container and mounts `tracefs` there if needed. For a manual Docker run, use `--privileged` and `--pid=host` and make sure `tracefs` is mounted at `/sys/kernel/tracing`.
 
 ```sh
 tests/linux-docker.sh
@@ -197,7 +195,7 @@ tests/linux-docker.sh
 
 ### Native Linux
 
-Install `bpftrace` and `curl` first. Run as root or use an account with passwordless or cached `sudo` access.
+Install `bpftrace` and `curl` first. The test needs HTTPS access to `example.com`. Run as root or use an account with passwordless or cached `sudo` access.
 
 If the `sched_process_fork` tracepoint is unavailable, the test attempts to mount `tracefs` at `/sys/kernel/tracing` on the host. It leaves that mount in place after the test.
 
@@ -207,7 +205,7 @@ tests/linux.sh
 
 ### Native macOS
 
-Run this test on a Mac with `nettop` and `curl` available.
+Run this test on a Mac with `nettop`, `curl`, and HTTPS access to `example.com`.
 
 ```sh
 tests/macos.sh
