@@ -21,56 +21,11 @@ network summary is written to stderr so stdout remains usable in pipelines.
 
 ## Why nettotalizer?
 
-`nettotalizer` is meant to sit next to tools like `time`. The `time` utility is
-simple and crazy useful: put it in front of a command and it gives you back elapsed time and CPU. But it doesn't give you _elapsed network traffic_.
-
-That's the gap `nettotalizer` tries to fill. It cannot be as exact as `time`,
-because per-process network accounting depends on platform-specific tracing and
-sampling rather than one clean portable process counter. Still, it gets you into
-the right ballpark with a similar interface.
-
-The name doesn't exactly roll off the tongue, but it's trying to be literal. A flow _meter_ measures throughput rate (volume over time; eg Mbps), and plenty of tools
-already do that. A flow _totalizer_ measures total transferred volume. That's what 
-`nettotalizer` tries to do for your wrapped command.
-
-## How it works
-
-**macOS** has no simple, stable, unprivileged event stream for per-process
-socket byte accounting. The macOS backend works around this with three tricks:
-
-- It stages the wrapped command in a tiny Bash shim that blocks on a FIFO,
-  so the command's PID is captured before any network I/O can begin.
-- The wrapper opens the FIFO before launching the shim. After waiting for sampler readiness, it sends a newline through that handle to let the shim execute the measured command in the same PID. A timeout allows the command to start with a warning.
-- Every ~ 100 ms it walks the live process tree (including descendants found
-  via `pgrep -P`) and asks `nettop` for a one-shot CSV snapshot of every PID.
-
-If process-scoped totals look suspiciously low compared with the default
-interface's byte counters during the same window, the macOS backend falls back
-to the interface delta and prints a warning. The fallback is useful for fast
-downloaders like Homebrew that spawn short-lived helpers, but it is an
-estimate that can include unrelated system traffic.
-
-**Linux** uses `bpftrace` to attach `kretprobes` on the kernel's socket
-send/receive paths — `tcp_sendmsg`, `tcp_recvmsg`, `udp_sendmsg`, `udp_recvmsg`,
-plus their IPv6 counterparts. A `sched_process_fork` tracepoint maintains a
-set of descendants forked after tracing starts, so any child the wrapped
-command spawns is counted too. The wrapped command itself runs unprivileged;
-only `bpftrace` is invoked under `sudo`.
-
-**FreeBSD, NetBSD, and OpenBSD** do not expose one common unprivileged
-per-process network byte counter equivalent to Linux's `bpftrace` path or
-macOS's `nettop` process summaries. On those systems, `nettotalizer` takes a
-default-interface byte-counter snapshot with `netstat` immediately before and
-after the wrapped command, then reports the delta. This is useful as an
-estimate, but it includes any unrelated traffic on that interface during the
-same window, and `nettotalizer` prints a warning to make that explicit.
+A flow meter measures the rate of transfer, such as megabits per second. A totalizer measures the volume transferred. `nettotalizer` estimates how many bytes a command sends and receives. Accuracy depends on which network activity the operating system can attribute to the command and its children.
 
 ## Requirements
 
-`nettotalizer` is a Bash script for macOS, Linux, FreeBSD, NetBSD, and OpenBSD.
-It doesn't need a newer Bash than the shamefully old version that Apple still
-includes with macOS. On the BSDs, install Bash first if it is not already
-available.
+`nettotalizer` runs on macOS, Linux, FreeBSD, NetBSD, and OpenBSD. It works with Bash 3.2, the version included with macOS. On the BSDs, install Bash if it is missing.
 
 On macOS, it uses the system `nettop` command and polls the wrapped process tree.
 
@@ -103,7 +58,7 @@ Clone the repository and put the executable somewhere on your `PATH`:
 ```sh
 git clone git@github.com:the-sarge/nettotalizer.git
 cd nettotalizer
-chmod +x nettotalizer
+mkdir -p ~/.local/bin
 cp nettotalizer ~/.local/bin/nettotalizer
 ```
 
@@ -154,55 +109,34 @@ user 7.90
 sys 4.08
 ```
 
-## Testing
+## How it works
 
-Unit tests:
+**macOS** has no simple, stable, unprivileged event stream for per-process
+socket byte accounting. The macOS backend works around this with three tricks:
 
-```sh
-tests/unit.sh
-```
+- It stages the wrapped command in a tiny Bash shim that blocks on a FIFO,
+  so the command's PID is captured before any network I/O can begin.
+- The wrapper opens the FIFO before launching the shim. After waiting for sampler readiness, it sends a newline through that handle to let the shim execute the measured command in the same PID. A timeout allows the command to start with a warning.
+- Every ~ 100 ms it walks the live process tree (including descendants found
+  via `pgrep -P`) and asks `nettop` for a one-shot CSV snapshot of every PID.
 
-Local smoke tests:
+If process-scoped totals look suspiciously low compared with the default
+interface's byte counters during the same window, the macOS backend falls back
+to the interface delta and prints a warning. The fallback is useful for fast
+downloaders like Homebrew that spawn short-lived helpers, but it is an
+estimate that can include unrelated system traffic.
 
-```sh
-tests/smoke.sh
-```
+On **Linux**, `nettotalizer` starts `bpftrace` before releasing the measured command. It waits for the tracer's readiness signal. If the wait times out, the command starts with a warning that measurement may undercount. If the tracer exits during the wait, `nettotalizer` warns and runs the command unmeasured.
 
-Linux integration test in Docker:
+`bpftrace` uses `kretprobes` on `tcp_sendmsg`, `tcp_recvmsg`, `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg`, and `udpv6_recvmsg` to count bytes sent and received. The `sched_process_fork` tracepoint tracks descendants forked after tracing starts. Only the tracer needs elevated privileges. The command runs as the invoking user.
 
-```sh
-tests/linux-docker.sh
-```
-
-The Docker test uses a privileged Linux container with the host PID namespace so
-`bpftrace` can observe the wrapped process and descendants. The script handles
-the container setup, including installing `bpftrace` and mounting `tracefs`, but
-equivalent manual Docker runs need `--privileged`, `--pid=host`, and tracefs
-mounted at `/sys/kernel/tracing` when it is not already mounted.
-
-Native Linux integration test:
-
-```sh
-tests/linux.sh
-```
-
-The native Linux test expects `bpftrace` and `curl` to already be installed. If
-it is not run as root, it also needs passwordless or cached `sudo` credentials so
-`nettotalizer` can run the tracer.
-
-Run the macOS integration test on a Mac:
-
-```sh
-tests/macos.sh
-```
-
-The BSD backend is covered by the smoke tests with fake `route` and `netstat`
-output. To try it on a real BSD host, run a normal measured command and expect a
-warning that the result is an interface-delta estimate:
-
-```sh
-nettotalizer curl -sS -o /dev/null https://example.com
-```
+**FreeBSD, NetBSD, and OpenBSD** do not expose one common unprivileged
+per-process network byte counter equivalent to Linux's `bpftrace` path or
+macOS's `nettop` process summaries. On those systems, `nettotalizer` takes a
+default-interface byte-counter snapshot with `netstat` immediately before and
+after the wrapped command, then reports the delta. This is useful as an
+estimate, but it includes any unrelated traffic on that interface during the
+same window, and `nettotalizer` prints a warning to make that explicit.
 
 ## Limitations
 
@@ -222,10 +156,7 @@ On **macOS**, the backend is polling-based:
 
 On macOS, only complete samples count toward the receive threshold for fallback. With no complete samples, the comparison uses zero. A selected fallback replaces both directions together and warns that the named interface can include unrelated traffic. A larger interface delta estimate can suggest an undercount, but cannot establish one. With a valid baseline, `nettotalizer` takes the closing reading on normal command completion before stopping the sampler. If either reading is unavailable or a counter decreases, the process-scoped result stands.
 
-On **Linux**, the `bpftrace` backend depends on kernel probes. It does not
-cover raw sockets, `AF_PACKET`, or other nonstandard network paths. It also
-misses any I/O the wrapped command performs before `bpftrace` attaches —
-typically only a few hundred milliseconds, but not zero.
+On **Linux**, the kernel probes do not cover raw sockets, `AF_PACKET`, or other nonstandard network paths. If the readiness wait times out, the tracer can miss traffic sent or received before its probes attach.
 
 On **FreeBSD, NetBSD, and OpenBSD**, results are interface-byte deltas rather
 than process-scoped socket totals. They can include unrelated host traffic
@@ -239,6 +170,58 @@ Unsupported platforms run the wrapped command unmeasured after printing a
 warning.
 
 Interrupting a wrapped command with Ctrl-C relies on `perl` (see Requirements). Without `perl`, the wrapped command runs with `SIGINT` ignored on the macOS and Linux backends, so Ctrl-C will not interrupt it; `SIGTERM` is unaffected.
+
+## Testing
+
+Run the unit tests on their own:
+
+```sh
+tests/unit.sh
+```
+
+The local smoke tests include the unit tests. They require `perl` for signal handling checks, even though `perl` is optional when running `nettotalizer`.
+
+```sh
+tests/smoke.sh
+```
+
+All three integration tests make HTTPS requests to `example.com` and require network access.
+
+### Linux in Docker
+
+This test runs a privileged Docker container with the host PID namespace so `bpftrace` can observe the command and its descendants. The script installs packages inside the container and mounts `tracefs` there if needed. For a manual Docker run, use `--privileged` and `--pid=host` and make sure `tracefs` is mounted at `/sys/kernel/tracing`.
+
+```sh
+tests/linux-docker.sh
+```
+
+### Native Linux
+
+Install `bpftrace` and `curl` first. Run as root or use an account with passwordless or cached `sudo` access.
+
+If the `sched_process_fork` tracepoint is unavailable, the test attempts to mount `tracefs` at `/sys/kernel/tracing` on the host. It leaves that mount in place after the test.
+
+```sh
+tests/linux.sh
+```
+
+### Native macOS
+
+Run this test on a Mac with `nettop` and `curl` available.
+
+```sh
+tests/macos.sh
+```
+
+### BSD
+
+The BSD backend is covered by the smoke tests with fake `route` and `netstat`
+output. To try it on a real BSD host, run a normal measured command and expect a
+warning that the result is an interface-delta estimate:
+
+```sh
+nettotalizer curl -sS -o /dev/null https://example.com
+```
 
 ## What this isn't
 
