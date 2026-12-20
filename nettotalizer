@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
-# totalizer - wrap a command and report network bytes transferred.
+# nettotalizer - wrap a command and report network bytes transferred.
 # -----------------------------------------------------------------------------
 # Usage:
-#   totalizer <command> [args...]
+#   nettotalizer <command> [args...]
 #
 # Example:
-#   totalizer curl -sS -o /dev/null https://example.com/file.tar.gz
+#   nettotalizer curl -sS -o /dev/null https://example.com/file.tar.gz
 #
 # Output goes to stderr so stdout remains safe for pipes:
 #   total 6.1KB
@@ -32,7 +32,7 @@
 #   byte accounting. The macOS backend therefore polls nettop against the visible
 #   process tree. That is good for long-lived children, but short-lived download
 #   helpers can still finish between polls. When process samples appear to
-#   undercount receive bytes, totalizer may fall back to the default-interface
+#   undercount receive bytes, nettotalizer may fall back to the default-interface
 #   byte delta. That catches tools like Homebrew better, but it is an estimate:
 #   it can include unrelated system traffic and counts interface bytes, not just
 #   socket payload bytes.
@@ -59,7 +59,7 @@ Summary format:
 
 Notes:
   macOS uses nettop and polls the wrapped process tree, so very short child
-  processes may finish between samples. If that misses received bytes, totalizer
+  processes may finish between samples. If that misses received bytes, $prog
   may fall back to default-interface byte deltas, which can include unrelated
   system traffic.
 
@@ -100,7 +100,7 @@ print_summary() {
     "$(format_bytes "$tx")" >&2
 }
 
-# Use the visible program name in temp paths so traces from `totalizer` and any
+# Use the visible program name in temp paths so traces from `nettotalizer` and any
 # symlink/alias are easy to recognize while debugging.
 tmpfile() {
   mktemp "${TMPDIR:-/tmp}/${prog}.XXXXXX"
